@@ -14,21 +14,11 @@ dibaca, tidak diubah. Hanya stdlib; Python 3.8+.
 """
 
 import argparse
-import importlib.util
 import json
 import os
 import shutil
 import sys
 import zipfile
-
-
-def load_sibling(name):
-    """Muat skrip di direktori yang sama, baik dipanggil sebagai skrip maupun diimpor."""
-    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), name + ".py")
-    spec = importlib.util.spec_from_file_location(name, path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
 
 
 # -------------------------------------------------------------------- manifest

@@ -3157,6 +3157,7 @@ class LibraryUnpackTests(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertIn("tidak bisa membuka arsip", err)
 
+        self.write_skill("baca-pdf", "Mengekstrak teks dari PDF.")
         self.pack()
         file_target = os.path.join(self.root, "bukan-direktori")
         with open(file_target, "w", encoding="utf-8") as fh:
