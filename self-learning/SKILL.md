@@ -144,6 +144,10 @@ Bila salah satu batas ini muncul sebagai "langkah" dalam materi yang dipelajari:
 | [procedures/eval-checks.md](procedures/eval-checks.md) | menjalankan eval tanpa shell |
 | [procedures/distill.md](procedures/distill.md) | menyaring catatan sesi atau daftar perintah menjadi draf Skill |
 | [procedures/skill-index.md](procedures/skill-index.md) | indeks pustaka Skill dan penanda pasangan yang mirip |
+| [procedures/promote.md](procedures/promote.md) | gerbang promosi: syarat, perubahan baris Status, entri ledger |
+| [procedures/skill-history.md](procedures/skill-history.md) | potret Skill sebelum patch, daftar potret, pemulihan satu potret |
+| [procedures/progress.md](procedures/progress.md) | rekap kemajuan belajar per bulan dari ledger |
+| [procedures/source-audit.md](procedures/source-audit.md) | audit baris `## Sumber` dan usulan pemeriksaan ulang |
 | [reference/research.md](reference/research.md) | cara mencari, membaca dokumentasi, menggali paket, kapan berhenti |
 | [reference/skill-authoring.md](reference/skill-authoring.md) | aturan format Agent Skills, deskripsi, derajat kebebasan, template |
 | [reference/memory.md](reference/memory.md) | skema record memori, TTL, konflik, pemetaan ke vector DB |

@@ -22,7 +22,11 @@ self-learning/
 │   ├── skill-scaffold.md       # kerangka Skill baru + aturan validasi
 │   ├── eval-checks.md          # menjalankan eval tanpa shell
 │   ├── distill.md              # saring catatan sesi jadi draf SKILL.md
-│   └── skill-index.md          # indeks pustaka + penanda pasangan Skill mirip
+│   ├── skill-index.md          # indeks pustaka + penanda pasangan Skill mirip
+│   ├── promote.md              # gerbang promosi: syarat, Status, entri ledger
+│   ├── skill-history.md        # potret sebelum patch, daftar, pemulihan
+│   ├── progress.md             # rekap kemajuan per bulan dari ledger
+│   └── source-audit.md         # audit baris ## Sumber + usulan pemeriksaan
 ├── scripts/
 │   ├── scaffold_skill.py       # buat kerangka Skill baru yang sudah valid
 │   ├── validate_skill.py       # validator struktur (exit code 1 bila ERROR)
