@@ -4971,8 +4971,8 @@ class CatalogCheckTests(unittest.TestCase):
         self.assertIn("   hilang: 2", out)
         self.assertIn("      - baca-pdf", out)
         self.assertIn("      - kompres-pdf", out)
-        self.assertNotIn("kelebihan:", out)
-        self.assertNotIn("berbeda:", out)
+        self.assertNotIn("   kelebihan: ", out)
+        self.assertNotIn("   berbeda: ", out)
         self.assertIn(
             "   Skill: 2 | hilang: 2 | kelebihan: 0 | berbeda: 0", out
         )
