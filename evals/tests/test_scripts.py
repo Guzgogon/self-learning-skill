@@ -47,6 +47,7 @@ library_health = load_script("library_health")
 skill_find = load_script("skill_find")
 library_pack = load_script("library_pack")
 library_unpack = load_script("library_unpack")
+library_diff = load_script("library_diff")
 
 
 def run_quiet(func, *args):
@@ -3165,6 +3166,164 @@ class LibraryUnpackTests(unittest.TestCase):
         code, err = self.run_unpack_err(target=file_target)
         self.assertEqual(code, 2)
         self.assertIn("tujuan bukan direktori", err)
+
+
+class LibraryDiffTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = self.tmp.name
+        self.left = os.path.join(self.root, "kiri")
+        self.right = os.path.join(self.root, "kanan")
+        os.makedirs(self.left)
+        os.makedirs(self.right)
+
+    def write_skill(self, library, name, description, reference=None, evals=None):
+        skill_dir = os.path.join(library, name)
+        os.makedirs(skill_dir, exist_ok=True)
+        with open(os.path.join(skill_dir, "SKILL.md"), "w", encoding="utf-8") as fh:
+            fh.write(
+                "---\nname: %s\ndescription: %s\n---\n\n# %s\n" % (
+                    name, description, name.title(),
+                )
+            )
+        for rel, content in (reference or {}).items():
+            path = os.path.join(skill_dir, "reference", rel)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write(content)
+        if evals is not None:
+            os.makedirs(os.path.join(skill_dir, "evals"), exist_ok=True)
+            with open(
+                os.path.join(skill_dir, "evals", "evals.json"), "w", encoding="utf-8"
+            ) as fh:
+                fh.write(evals)
+        return skill_dir
+
+    def pack(self, library, archive):
+        code, _ = run_quiet(library_pack.main, [library, "--out", archive])
+        self.assertEqual(code, 0)
+        return archive
+
+    def run_diff(self, left, right):
+        return run_quiet(library_diff.main, [left, right])
+
+    def run_diff_err(self, left, right):
+        err = io.StringIO()
+        with redirect_stdout(io.StringIO()), redirect_stderr(err):
+            code = library_diff.main([left, right])
+        return code, err.getvalue()
+
+    def read(self, path):
+        with open(path, encoding="utf-8") as fh:
+            return fh.read()
+
+    # --- tidak ada selisih ---
+
+    def test_identical_archive_and_library_has_no_difference(self):
+        self.write_skill(
+            self.left, "baca-pdf", "Mengekstrak teks dari PDF.",
+            reference={"kuirk.md": "isi\n"}, evals="[]\n",
+        )
+        archive = self.pack(self.left, os.path.join(self.root, "pustaka.zip"))
+        code, out = self.run_diff(archive, self.left)
+        self.assertEqual(code, 0)
+        self.assertIn("Skill: 1 <-> 1", out)
+        self.assertEqual(out.count("tidak ada"), 4)
+        self.assertIn(
+            "hanya kiri: 0 | hanya kanan: 0 | deskripsi beda: 0 | berkas beda: 0", out
+        )
+
+    # --- selisih ---
+
+    def test_detects_skill_description_and_file_differences(self):
+        self.write_skill(self.left, "skill-lama", "Lama.")
+        self.write_skill(
+            self.left, "skill-ubah", "Versi satu.",
+            reference={"lama.md": "isi lama\n", "ubah.md": "satu\n"},
+            evals="[]\n",
+        )
+        archive = self.pack(self.left, os.path.join(self.root, "kiri.zip"))
+
+        self.write_skill(self.right, "skill-baru", "Baru.")
+        self.write_skill(
+            self.right, "skill-ubah", "Versi dua.",
+            reference={"ubah.md": "dua\n", "tambahan.md": "isi baru\n"},
+            evals="[]\n",
+        )
+
+        code, out = self.run_diff(archive, self.right)
+        self.assertEqual(code, 1)
+        self.assertIn("== Hanya di %s (1)" % archive, out)
+        self.assertIn("   - skill-lama", out)
+        self.assertIn("== Hanya di %s (1)" % self.right, out)
+        self.assertIn("   - skill-baru", out)
+        self.assertIn("== Deskripsi berbeda (1)", out)
+        self.assertIn("   - skill-ubah", out)
+        self.assertIn("kiri : Versi satu.", out)
+        self.assertIn("kanan: Versi dua.", out)
+        self.assertIn("== Berkas berbeda (1)", out)
+        self.assertIn("+ reference/tambahan.md", out)
+        self.assertIn("- reference/lama.md", out)
+        self.assertIn("~ reference/ubah.md", out)
+        self.assertIn("~ SKILL.md", out)
+        self.assertNotIn("evals/evals.json", out)
+        self.assertIn(
+            "hanya kiri: 1 | hanya kanan: 1 | deskripsi beda: 1 | berkas beda: 4", out
+        )
+
+    def test_two_archives_compare(self):
+        self.write_skill(self.left, "contoh", "Satu.")
+        self.write_skill(self.right, "contoh", "Dua.")
+        first = self.pack(self.left, os.path.join(self.root, "satu.zip"))
+        second = self.pack(self.right, os.path.join(self.root, "dua.zip"))
+
+        code, out = self.run_diff(first, second)
+        self.assertEqual(code, 1)
+        self.assertIn("== Deskripsi berbeda (1)", out)
+        self.assertIn("kiri : Satu.", out)
+        self.assertIn("kanan: Dua.", out)
+        self.assertIn("~ SKILL.md", out)
+        self.assertIn("hanya kiri: 0 | hanya kanan: 0 | deskripsi beda: 1 | berkas beda: 1", out)
+
+        code, out = self.run_diff(first, first)
+        self.assertEqual(code, 0)
+        self.assertIn(
+            "hanya kiri: 0 | hanya kanan: 0 | deskripsi beda: 0 | berkas beda: 0", out
+        )
+
+    # --- hanya membaca dan masukan salah ---
+
+    def test_script_only_reads(self):
+        self.write_skill(self.left, "contoh", "Satu.")
+        archive = self.pack(self.left, os.path.join(self.root, "satu.zip"))
+        self.write_skill(self.right, "contoh", "Dua.")
+
+        with open(archive, "rb") as fh:
+            archive_before = fh.read()
+        listing_before = sorted(os.listdir(self.root))
+        right_listing = sorted(os.listdir(self.right))
+        right_text = self.read(os.path.join(self.right, "contoh", "SKILL.md"))
+
+        code, _ = self.run_diff(archive, self.right)
+        self.assertEqual(code, 1)
+        with open(archive, "rb") as fh:
+            self.assertEqual(fh.read(), archive_before)
+        self.assertEqual(sorted(os.listdir(self.root)), listing_before)
+        self.assertEqual(sorted(os.listdir(self.right)), right_listing)
+        self.assertEqual(self.read(os.path.join(self.right, "contoh", "SKILL.md")), right_text)
+
+    def test_invalid_inputs(self):
+        code, err = self.run_diff_err(os.path.join(self.root, "tidak-ada"), self.right)
+        self.assertEqual(code, 2)
+        self.assertIn("tidak ditemukan", err)
+
+        not_zip = os.path.join(self.root, "catatan.txt")
+        with open(not_zip, "w", encoding="utf-8") as fh:
+            fh.write("bukan arsip\n")
+        code, err = self.run_diff_err(self.left, not_zip)
+        self.assertEqual(code, 2)
+        self.assertIn("bukan arsip zip", err)
 
 
 if __name__ == "__main__":
