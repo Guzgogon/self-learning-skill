@@ -37,6 +37,7 @@ distill = load_script("distill")
 skill_index = load_script("skill_index")
 promote = load_script("promote")
 skill_history = load_script("skill_history")
+progress = load_script("progress")
 
 
 def run_quiet(func, *args):
@@ -1617,6 +1618,126 @@ class SkillHistoryTests(unittest.TestCase):
 
         code, _ = self.run_history("restore", os.path.join(self.root, "tidak-ada"), "x")
         self.assertEqual(code, 2)
+
+
+class ProgressTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.path = os.path.join(self.tmp.name, "ledger.jsonl")
+
+    def add(self, gap, decision, date, target=None, confidence="C", source=None):
+        argv = [
+            "--file", self.path, "add", "--gap", gap, "--decision", decision,
+            "--date", date, "--confidence", confidence,
+        ]
+        if target:
+            argv += ["--target", target]
+        if source:
+            argv += ["--source", source]
+        code, _ = run_quiet(ledger.main, argv)
+        self.assertEqual(code, 0, "gagal menambah catatan uji: %s" % gap)
+
+    def run_progress(self, *extra):
+        return run_quiet(progress.main, ["--file", self.path] + list(extra))
+
+    # --- rekap per bulan ---
+
+    def test_monthly_recap_shows_gaps_counts_and_changed(self):
+        self.add("nama parameter timeout SDK X", "skill", "2026-11-05",
+                 target="pakai-sdk-x", confidence="B", source="docs")
+        self.add("versi Python proyek", "memory", "2026-11-20",
+                 target="env:python", confidence="C")
+        self.add("endpoint ekspor berubah", "patch", "2026-12-02",
+                 target="pakai-sdk-x", confidence="A", source="probe")
+        self.add("membaca PDF hasil scan", "skill", "2026-12-10",
+                 target="baca-pdf-scan", confidence="B", source="docs")
+        self.add("sesuatu sekali pakai", "none", "2026-12-11", confidence="U")
+
+        code, out = self.run_progress()
+        self.assertEqual(code, 0)
+        self.assertIn("== 2026-11 (2 catatan)", out)
+        self.assertIn("== 2026-12 (3 catatan)", out)
+        self.assertIn("- nama parameter timeout SDK X  [skill -> pakai-sdk-x]", out)
+        self.assertIn("- endpoint ekspor berubah  [patch -> pakai-sdk-x]", out)
+        self.assertIn("- sesuatu sekali pakai  [none -> -]", out)
+        self.assertIn("Ringkasan: 5 catatan di 2 bulan", out)
+
+        november = out.split("== 2026-11")[1].split("== 2026-12")[0]
+        december = out.split("== 2026-12")[1]
+        self.assertIn("keputusan: skill=1 | patch=0 | memory=1 | none=0", november)
+        self.assertIn("keyakinan: A=0 | B=1 | C=1 | U=0", november)
+        self.assertIn("Skill yang targetnya berubah: -", november)
+        self.assertIn("keputusan: skill=1 | patch=1 | memory=0 | none=1", december)
+        self.assertIn("keyakinan: A=1 | B=1 | C=0 | U=1", december)
+        self.assertIn("Skill yang targetnya berubah: pakai-sdk-x", december)
+
+    def test_target_seen_in_earlier_month_counts_as_changed(self):
+        self.add("pakai SDK X", "skill", "2026-11-05",
+                 target="pakai-sdk-x", confidence="B", source="docs")
+        self.add("pakai SDK X lagi", "skill", "2026-12-05",
+                 target="pakai-sdk-x", confidence="B", source="docs")
+        code, out = self.run_progress("--month", "2026-12")
+        self.assertEqual(code, 0)
+        self.assertIn("Skill yang targetnya berubah: pakai-sdk-x", out)
+
+    def test_memory_targets_are_not_changed_skills(self):
+        self.add("versi Python proyek", "memory", "2026-11-01",
+                 target="env:python", confidence="C")
+        self.add("versi Python proyek lagi", "memory", "2026-12-01",
+                 target="env:python", confidence="C")
+        code, out = self.run_progress()
+        self.assertEqual(code, 0)
+        self.assertIn("Skill yang targetnya berubah: -", out)
+
+    # --- filter dan ketahanan ---
+
+    def test_month_filter_prints_only_that_month(self):
+        self.add("pakai SDK X", "skill", "2026-11-05",
+                 target="pakai-sdk-x", confidence="B", source="docs")
+        self.add("baca PDF", "skill", "2026-12-05",
+                 target="baca-pdf", confidence="B", source="docs")
+
+        code, out = self.run_progress("--month", "2026-12")
+        self.assertEqual(code, 0)
+        self.assertIn("== 2026-12 (1 catatan)", out)
+        self.assertNotIn("2026-11", out)
+        self.assertIn("Ringkasan: 1 catatan di 1 bulan", out)
+
+        code, out = self.run_progress("--month", "2026-10")
+        self.assertEqual(code, 0)
+        self.assertIn("Belum ada catatan untuk bulan 2026-10", out)
+
+        code, _ = self.run_progress("--month", "2026-12-01")
+        self.assertEqual(code, 2)
+
+    def test_empty_ledger(self):
+        code, out = self.run_progress()
+        self.assertEqual(code, 0)
+        self.assertIn("Belum ada catatan", out)
+
+    def test_entries_without_date_are_grouped(self):
+        with open(self.path, "w", encoding="utf-8") as fh:
+            fh.write(
+                '{"id": 1, "gap": "tanpa tanggal", "decision": "skill", '
+                '"target": "x", "confidence": "C"}\n'
+            )
+        code, out = self.run_progress()
+        self.assertEqual(code, 0)
+        self.assertIn("== %s (1 catatan)" % progress.NO_DATE, out)
+        self.assertIn("- tanpa tanggal  [skill -> x]", out)
+
+    def test_corrupt_line_is_skipped(self):
+        with open(self.path, "w", encoding="utf-8") as fh:
+            fh.write(
+                '{"id": 1, "date": "2026-12-01", "gap": "bisa dibaca", '
+                '"decision": "none", "confidence": "C"}\n'
+                "bukan json\n"
+            )
+        code, out = self.run_progress()
+        self.assertEqual(code, 0)
+        self.assertIn("bisa dibaca", out)
+        self.assertIn("Ringkasan: 1 catatan di 1 bulan", out)
 
 
 if __name__ == "__main__":
