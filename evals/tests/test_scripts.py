@@ -39,6 +39,7 @@ promote = load_script("promote")
 skill_history = load_script("skill_history")
 progress = load_script("progress")
 source_audit = load_script("source_audit")
+skill_merge = load_script("skill_merge")
 
 
 def run_quiet(func, *args):
@@ -1882,6 +1883,234 @@ class SourceAuditTests(unittest.TestCase):
 
         code, _ = self.run_audit("--max-age", "-1")
         self.assertEqual(code, 2)
+
+
+class SkillMergeTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = self.tmp.name
+        self.out = os.path.join(self.root, "out")
+        os.makedirs(self.out)
+
+    def write_skill(self, folder, name=None, description="", steps=None, gagal=None,
+                    sumber=None, reference=None):
+        skill_dir = os.path.join(self.root, "skills", folder)
+        os.makedirs(skill_dir, exist_ok=True)
+        lines = [
+            "---",
+            "name: %s" % (name or folder),
+            "description: %s" % description,
+            "---",
+            "",
+            "# %s" % folder.title(),
+            "",
+            "## Ringkas",
+            "",
+            "Ringkasan %s." % folder,
+            "",
+            "## Langkah",
+            "",
+        ]
+        for number, step in enumerate(steps or [], 1):
+            lines.append("%d. %s" % (number, step))
+        lines += ["", "## Verifikasi", "", "Jalankan check.", "", "## Gagal dan penanganannya", ""]
+        lines += ["| Gejala | Penyebab | Tindakan |", "|---|---|---|"]
+        lines += list(gagal or [])
+        lines += ["", "## Sumber", "", "| Klaim | Sumber | Tanggal | Versi | Keyakinan |", "|---|---|---|---|---|"]
+        lines += list(sumber or [])
+        lines += ["", "Status: draft", ""]
+        with open(os.path.join(skill_dir, "SKILL.md"), "w", encoding="utf-8") as fh:
+            fh.write("\n".join(lines))
+        if reference:
+            os.makedirs(os.path.join(skill_dir, "reference"), exist_ok=True)
+            for rel, content in reference.items():
+                path = os.path.join(skill_dir, "reference", rel)
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+                with open(path, "w", encoding="utf-8") as fh:
+                    fh.write(content)
+        return skill_dir
+
+    def read(self, path):
+        with open(path, encoding="utf-8") as fh:
+            return fh.read()
+
+    # --- penggabungan ---
+
+    def test_merges_description_steps_tables_and_reference(self):
+        desc_a = "Mengekstrak teks dan tabel dari PDF. Gunakan saat user menyebut PDF."
+        desc_b = "Menggabungkan halaman dan mengisi formulir PDF. Gunakan saat user menyebut PDF."
+        a = self.write_skill(
+            "memproses-pdf",
+            description=desc_a,
+            steps=["Buka PDF dengan pdfplumber.", "Ekstrak teks per halaman."],
+            gagal=[
+                "| field terlalu besar | batas default | naikkan field_size_limit |",
+                "| berkas scan kosong | tanpa lapisan teks | pakai OCR |",
+            ],
+            sumber=[
+                "| pdfplumber untuk teks | https://docs.example/pdfplumber | 2026-12-18 | 1.0 | B |",
+            ],
+            reference={"kuirk.md": "kuirk pdf\n", "gambar.txt": "biner\n"},
+        )
+        b = self.write_skill(
+            "mengolah-pdf",
+            description=desc_b,
+            steps=["Gabungkan halaman.", "Isi formulir lalu simpan."],
+            gagal=[
+                "| berkas scan kosong | tanpa lapisan teks | pakai OCR |",
+                "| formulir rusak | field tidak cocok | periksa ulang |",
+            ],
+            sumber=[
+                "| pdfplumber untuk teks | https://docs.example/pdfplumber | 2026-12-18 | 1.0 | B |",
+                "| pypdf menggabungkan halaman | https://docs.example/pypdf | 2026-12-18 | 2.0 | B |",
+            ],
+            reference={"kuirk.md": "kuirk pdf\n", "halaman.md": "halaman\n"},
+        )
+        before_a = self.read(os.path.join(a, "SKILL.md"))
+        before_b = self.read(os.path.join(b, "SKILL.md"))
+
+        code, out = run_quiet(
+            skill_merge.main, [a, b, "--name", "pdf-terpadu", "--dir", self.out]
+        )
+        self.assertEqual(code, 0)
+        self.assertIn("[OK]", out)
+        self.assertIn("langkah: 4 (2 + 2)", out)
+        self.assertIn("gagal: 3 baris | sumber: 2 baris", out)
+        self.assertIn("reference: 3 berkas disalin", out)
+
+        merged = os.path.join(self.out, "pdf-terpadu")
+        text = self.read(os.path.join(merged, "SKILL.md"))
+        self.assertIn("name: pdf-terpadu", text)
+        self.assertIn(desc_a + " " + desc_b, text)
+        self.assertIn(
+            "Gunakan saat menangani formulir, halaman, memproses, mengekstrak, menggabungkan, mengisi.",
+            text,
+        )
+        self.assertIn("1. Buka PDF dengan pdfplumber.", text)
+        self.assertIn("2. Ekstrak teks per halaman.", text)
+        self.assertIn("3. Gabungkan halaman.", text)
+        self.assertIn("4. Isi formulir lalu simpan.", text)
+        self.assertNotIn("<Langkah pertama", text)
+        self.assertEqual(text.count("berkas scan kosong"), 1)
+        self.assertIn("| formulir rusak | field tidak cocok | periksa ulang |", text)
+        self.assertEqual(text.count("pdfplumber untuk teks"), 1)
+        self.assertIn("pypdf menggabungkan halaman", text)
+        self.assertIn("Status: draft", text)
+
+        reference_dir = os.path.join(merged, "reference")
+        self.assertTrue(os.path.isfile(os.path.join(reference_dir, "kuirk.md")))
+        self.assertTrue(os.path.isfile(os.path.join(reference_dir, "halaman.md")))
+        self.assertTrue(os.path.isfile(os.path.join(reference_dir, "gambar.txt")))
+        self.assertTrue(os.path.isfile(os.path.join(merged, "evals", "evals.json")))
+
+        _, meta, errors, warnings = validate_skill.validate(merged)
+        self.assertEqual(errors, [])
+        self.assertEqual(warnings, [])
+        self.assertEqual(meta["name"], "pdf-terpadu")
+
+        # kedua Skill asal tidak berubah
+        self.assertEqual(self.read(os.path.join(a, "SKILL.md")), before_a)
+        self.assertEqual(self.read(os.path.join(b, "SKILL.md")), before_b)
+        self.assertFalse(os.path.exists(os.path.join(a, "reference", "halaman.md")))
+        self.assertFalse(os.path.exists(os.path.join(b, "reference", "gambar.txt")))
+
+    def test_same_description_is_kept_once_with_fallback_clause(self):
+        a = self.write_skill("skill-a", description="Mengolah X.", steps=["Langkah A."])
+        b = self.write_skill("skill-b", description="Mengolah X.", steps=["Langkah B."])
+        code, _ = run_quiet(
+            skill_merge.main, [a, b, "--name", "skill-gabung", "--dir", self.out]
+        )
+        self.assertEqual(code, 0)
+        text = self.read(os.path.join(self.out, "skill-gabung", "SKILL.md"))
+        description_line = [
+            line for line in text.splitlines() if line.startswith("description:")
+        ][0]
+        self.assertEqual(description_line.count("Mengolah X."), 1)
+        self.assertIn(
+            "kasus yang sebelumnya ditangani skill-a dan skill-b", description_line
+        )
+        self.assertIn("1. Langkah A.", text)
+        self.assertIn("2. Langkah B.", text)
+
+    def test_reference_collision_with_different_content_is_suffixed(self):
+        a = self.write_skill(
+            "skill-a", description="Mengolah X.", reference={"kuirk.md": "versi a\n"}
+        )
+        b = self.write_skill(
+            "skill-b", description="Mengolah Y.", reference={"kuirk.md": "versi b\n"}
+        )
+        code, out = run_quiet(
+            skill_merge.main, [a, b, "--name", "skill-gabung", "--dir", self.out]
+        )
+        self.assertEqual(code, 0)
+        self.assertIn("bentrok", out)
+        self.assertIn("reference/kuirk-skill-b.md", out)
+        merged_ref = os.path.join(self.out, "skill-gabung", "reference")
+        self.assertEqual(self.read(os.path.join(merged_ref, "kuirk.md")), "versi a\n")
+        self.assertEqual(self.read(os.path.join(merged_ref, "kuirk-skill-b.md")), "versi b\n")
+
+    def test_skills_without_sections_leave_placeholders_and_validate(self):
+        a = self.write_skill("skill-a", description="Mengolah X.")
+        b = self.write_skill("skill-b", description="Mengolah Y.")
+        code, _ = run_quiet(
+            skill_merge.main, [a, b, "--name", "skill-gabung", "--dir", self.out]
+        )
+        self.assertEqual(code, 0)
+        merged = os.path.join(self.out, "skill-gabung")
+        text = self.read(os.path.join(merged, "SKILL.md"))
+        self.assertIn("<Langkah pertama", text)
+        self.assertIn("| <pesan error> | <penyebab> | <perbaikan> |", text)
+        self.assertIn("| <klaim> | <URL/sumber primer> | <YYYY-MM-DD> | <versi> | <A/B/C/U> |", text)
+        _, _, errors, warnings = validate_skill.validate(merged)
+        self.assertEqual(errors, [])
+        self.assertEqual(warnings, [])
+
+    # --- penolakan ---
+
+    def test_new_name_must_not_overwrite_source_skill(self):
+        a = self.write_skill("skill-a", description="Mengolah X.")
+        b = self.write_skill("skill-b", description="Mengolah Y.")
+        before = self.read(os.path.join(a, "SKILL.md"))
+        code, _ = run_quiet(
+            skill_merge.main,
+            [a, b, "--name", "skill-a", "--dir", os.path.join(self.root, "skills")],
+        )
+        self.assertEqual(code, 2)
+        self.assertEqual(self.read(os.path.join(a, "SKILL.md")), before)
+
+    def test_same_directory_twice_and_missing_skill_md(self):
+        a = self.write_skill("skill-a", description="Mengolah X.")
+        code, _ = run_quiet(skill_merge.main, [a, a, "--name", "gabung", "--dir", self.out])
+        self.assertEqual(code, 2)
+
+        kosong = os.path.join(self.root, "skills", "kosong")
+        os.makedirs(kosong)
+        code, _ = run_quiet(skill_merge.main, [a, kosong, "--name", "gabung", "--dir", self.out])
+        self.assertEqual(code, 2)
+
+        code, _ = run_quiet(
+            skill_merge.main,
+            [os.path.join(self.root, "tidak-ada"), a, "--name", "gabung", "--dir", self.out],
+        )
+        self.assertEqual(code, 2)
+
+    def test_too_long_description_and_empty_descriptions(self):
+        a = self.write_skill("skill-a", description="A" * 600)
+        b = self.write_skill("skill-b", description="B" * 600)
+        code, _ = run_quiet(
+            skill_merge.main, [a, b, "--name", "skill-gabung", "--dir", self.out]
+        )
+        self.assertEqual(code, 2)
+        self.assertFalse(os.path.exists(os.path.join(self.out, "skill-gabung")))
+
+        empty_a = self.write_skill("empty-a", name="empty-a", description="")
+        empty_b = self.write_skill("empty-b", name="empty-b", description="")
+        code, _ = run_quiet(
+            skill_merge.main, [empty_a, empty_b, "--name", "skill-kosong", "--dir", self.out]
+        )
+        self.assertEqual(code, 2)
+        self.assertFalse(os.path.exists(os.path.join(self.out, "skill-kosong")))
 
 
 if __name__ == "__main__":
