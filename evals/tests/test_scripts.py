@@ -2888,9 +2888,11 @@ class LibraryPackTests(unittest.TestCase):
             first_bytes = fh.read()
 
         self.write_skill("baca-pdf", "Versi dua.")
-        code, out = self.run_pack()
+        err = io.StringIO()
+        with redirect_stdout(io.StringIO()), redirect_stderr(err):
+            code = library_pack.main([self.library, "--out", self.out])
         self.assertEqual(code, 2)
-        self.assertIn("arsip sudah ada", out)
+        self.assertIn("arsip sudah ada", err.getvalue())
         with open(self.out, "rb") as fh:
             self.assertEqual(fh.read(), first_bytes)
         self.assertEqual(self.manifest()["skills"][0]["description"], "Versi satu.")
