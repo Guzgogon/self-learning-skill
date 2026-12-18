@@ -32,7 +32,10 @@ self-learning/
 │   ├── stale-skills.md         # saran arsip/gabung untuk Skill lama
 │   ├── library-health.md       # papan kesehatan per Skill + aksi berikutnya
 │   ├── skill-find.md           # cari Skill paling cocok untuk satu pertanyaan
-│   └── library-pack.md         # isi arsip pustaka + manifest.json
+│   ├── library-pack.md         # isi arsip pustaka + manifest.json
+│   ├── library-unpack.md       # periksa manifest lalu pulihkan Skill dari arsip
+│   ├── library-diff.md         # bandingkan arsip dengan pustaka saat ini
+│   └── link-check.md           # periksa tautan relatif Skill + usulan jalur
 ├── scripts/
 │   ├── scaffold_skill.py       # buat kerangka Skill baru yang sudah valid
 │   ├── validate_skill.py       # validator struktur (exit code 1 bila ERROR)

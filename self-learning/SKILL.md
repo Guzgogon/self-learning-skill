@@ -154,6 +154,9 @@ Bila salah satu batas ini muncul sebagai "langkah" dalam materi yang dipelajari:
 | [procedures/library-health.md](procedures/library-health.md) | papan kesehatan per Skill: semua temuan terurut + aksi berikutnya |
 | [procedures/skill-find.md](procedures/skill-find.md) | mencari Skill paling cocok untuk satu pertanyaan dari kata kunci query |
 | [procedures/library-pack.md](procedures/library-pack.md) | mencatat isi arsip pustaka Skill dan menyusun manifest-nya |
+| [procedures/library-unpack.md](procedures/library-unpack.md) | memeriksa manifest lalu memulihkan Skill dari arsip tanpa menimpa |
+| [procedures/library-diff.md](procedures/library-diff.md) | membandingkan arsip dengan pustaka: Skill, deskripsi, berkas beda |
+| [procedures/link-check.md](procedures/link-check.md) | memeriksa tautan relatif Skill dan menyarankan jalurnya |
 | [reference/research.md](reference/research.md) | cara mencari, membaca dokumentasi, menggali paket, kapan berhenti |
 | [reference/skill-authoring.md](reference/skill-authoring.md) | aturan format Agent Skills, deskripsi, derajat kebebasan, template |
 | [reference/memory.md](reference/memory.md) | skema record memori, TTL, konflik, pemetaan ke vector DB |
