@@ -120,7 +120,9 @@ def evaluate_case(case, skills, owner):
     triggered = [(value, name) for value, name in scored if value > 0]
     if triggered:
         result["status"] = "ikut terpicu"
-        shown = ", ".join("%s (%.2f)" % item for item in triggered[:TRIM_TRIGGERED])
+        shown = ", ".join(
+            "%s (%.2f)" % (name, value) for value, name in triggered[:TRIM_TRIGGERED]
+        )
         if len(triggered) > TRIM_TRIGGERED:
             shown += " (+%d)" % (len(triggered) - TRIM_TRIGGERED)
         result["detail"] = shown
