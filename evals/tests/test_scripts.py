@@ -283,6 +283,10 @@ class FakeCompleted(object):
 class FakeSubprocess(object):
     """Pengganti modul subprocess: tidak menjalankan apa pun, mengembalikan hasil tetap."""
 
+    PIPE = subprocess.PIPE
+    STDOUT = subprocess.STDOUT
+    TimeoutExpired = subprocess.TimeoutExpired
+
     def __init__(self, returncode=0, stdout="", raise_exc=None):
         self.returncode = returncode
         self.stdout = stdout
@@ -599,11 +603,11 @@ class MemoryTests(unittest.TestCase):
     def records(self):
         return memory.read_records(self.path)[0]
 
-    def remember(self, extra=None, **kwargs):
+    def remember(self, *args, **kwargs):
         argv = ["remember", "--id", kwargs.get("id", "env-python"),
                 "--statement", kwargs.get("statement", "Proyek memakai Python 3.11"),
                 "--confidence", kwargs.get("confidence", "C")]
-        argv += list(extra or [])
+        argv += list(kwargs.get("extra") or []) + list(args)
         return self.run_memory(*argv)
 
     # --- remember ---
@@ -909,7 +913,7 @@ class DistillTests(unittest.TestCase):
 
     def run_distill(self, *extra, name="Ekspor Data"):
         argv = [self.notes, "--name", name, "--description", self.DESCRIPTION, "--dir", self.root]
-        return run_quiet(distill.main, *(argv + list(extra)))
+        return run_quiet(distill.main, argv + list(extra))
 
     def skill_path(self, name="ekspor-data"):
         return os.path.join(self.root, name, "SKILL.md")
