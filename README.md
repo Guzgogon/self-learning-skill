@@ -38,7 +38,10 @@ self-learning/
 │   ├── link-check.md           # periksa tautan relatif Skill + usulan jalur
 │   ├── library-slice.md        # kemas hanya Skill terpilih (nama/pola) ke arsip zip
 │   ├── library-catalog.md      # katalog Markdown: nama, deskripsi, status, klaim
-│   └── release-notes.md        # catatan rilis Markdown dari dua arsip/pustaka
+│   ├── release-notes.md        # catatan rilis Markdown dari dua arsip/pustaka
+│   ├── release-cut.md          # potong rilis: arsip bertanggal + catatan rilis
+│   ├── catalog-insert.md       # sisipkan katalog di antara penanda berkas
+│   └── skill-grep.md           # cari kata/pola regex di berkas Skill, lapor berkas:baris
 ├── scripts/
 │   ├── scaffold_skill.py       # buat kerangka Skill baru yang sudah valid
 │   ├── validate_skill.py       # validator struktur (exit code 1 bila ERROR)

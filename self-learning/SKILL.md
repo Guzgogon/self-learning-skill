@@ -160,6 +160,9 @@ Bila salah satu batas ini muncul sebagai "langkah" dalam materi yang dipelajari:
 | [procedures/library-slice.md](procedures/library-slice.md) | memilih sebagian Skill (nama atau pola) dan mencatat arsip bagiannya |
 | [procedures/library-catalog.md](procedures/library-catalog.md) | menulis katalog Markdown: nama, deskripsi, status, klaim sumber |
 | [procedures/release-notes.md](procedures/release-notes.md) | catatan rilis Markdown dari perbandingan dua arsip atau pustaka |
+| [procedures/release-cut.md](procedures/release-cut.md) | memotong rilis: arsip bertanggal, perbandingan, dan berkas catatan rilis |
+| [procedures/catalog-insert.md](procedures/catalog-insert.md) | menyisipkan katalog di antara penanda berkas; kapan berkas tidak ditulis |
+| [procedures/skill-grep.md](procedures/skill-grep.md) | mencari kata atau pola regex dan melaporkan berkas:baris |
 | [reference/research.md](reference/research.md) | cara mencari, membaca dokumentasi, menggali paket, kapan berhenti |
 | [reference/skill-authoring.md](reference/skill-authoring.md) | aturan format Agent Skills, deskripsi, derajat kebebasan, template |
 | [reference/memory.md](reference/memory.md) | skema record memori, TTL, konflik, pemetaan ke vector DB |
