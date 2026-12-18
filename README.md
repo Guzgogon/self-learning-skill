@@ -16,6 +16,11 @@ self-learning/
 │   ├── evaluation.md           # probe, kasus negatif, gerbang promosi
 │   ├── eval-format.md          # format evals.json dan jenis check
 │   └── improvement.md          # triage kegagalan, patch minimal, rollback
+├── procedures/                 # versi Markdown: untuk agent tanpa eksekusi kode
+│   ├── ledger.md               # riwayat belajar: tambah, perbarui, audit
+│   ├── memory.md               # fakta: simpan, cari, gantikan, tarik, ekspor
+│   ├── skill-scaffold.md       # kerangka Skill baru + aturan validasi
+│   └── eval-checks.md          # menjalankan eval tanpa shell
 ├── scripts/
 │   ├── scaffold_skill.py       # buat kerangka Skill baru yang sudah valid
 │   ├── validate_skill.py       # validator struktur (exit code 1 bila ERROR)
@@ -34,6 +39,17 @@ Skrip: Python 3.8+, hanya stdlib, tanpa instalasi. Uji lokal:
 ```bash
 python -m unittest discover -s evals/tests -v
 ```
+
+## Dua jalur pemakaian
+
+`SKILL.md` bisa dijalankan dengan dua cara, dan keduanya ada di repo yang sama:
+
+| Agent | Yang dipakai |
+|---|---|
+| Punya eksekusi kode (Claude Code, agent dengan shell) | `scripts/` — validasi, eval, ledger, dan memori dijalankan sebagai perintah |
+| Tanpa eksekusi kode (agent berbasis instruksi seperti Muse) | `procedures/` — prosedur yang sama sebagai langkah Markdown, dikerjakan dengan baca-tulis berkas |
+
+Mengganti ekstensi `.py` menjadi `.md` tidak membuat agent bisa menjalankan Python: isinya hanya akan terbaca sebagai teks. Yang membuat perbedaan adalah `procedures/`, yang menuliskan ulang algoritmanya sebagai instruksi — termasuk aturan kapan harus menolak menulis dan kapan harus mengaku belum menjalankan sesuatu.
 
 ## Pasang
 
