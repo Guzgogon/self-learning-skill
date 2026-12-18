@@ -56,6 +56,7 @@ release_notes = load_script("release_notes")
 release_cut = load_script("release_cut")
 catalog_insert = load_script("catalog_insert")
 skill_grep = load_script("skill_grep")
+link_fix = load_script("link_fix")
 
 
 def run_quiet(func, *args):
@@ -4476,6 +4477,205 @@ class SkillGrepTests(unittest.TestCase):
         code, err = self.run_grep_err("(")
         self.assertEqual(code, 2)
         self.assertIn("pola tidak sah", err)
+
+
+class LinkFixTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = self.tmp.name
+        self.library = os.path.join(self.root, "pustaka")
+        os.makedirs(self.library)
+
+    def write_skill(self, name, description, links=None, reference=None, extra=None):
+        skill_dir = os.path.join(self.library, name)
+        os.makedirs(skill_dir, exist_ok=True)
+        body = "---\nname: %s\ndescription: %s\n---\n\n# %s\n" % (
+            name, description, name.title(),
+        )
+        for link in links or []:
+            body += link + "\n"
+        with open(os.path.join(skill_dir, "SKILL.md"), "w", encoding="utf-8") as fh:
+            fh.write(body)
+        for rel, content in (reference or {}).items():
+            path = os.path.join(skill_dir, "reference", rel)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write(content)
+        if extra is not None:
+            with open(os.path.join(skill_dir, extra[0]), "w", encoding="utf-8") as fh:
+                fh.write(extra[1])
+        return skill_dir
+
+    def run_fix(self, *extra):
+        return run_quiet(link_fix.main, [self.library] + list(extra))
+
+    def read(self, path):
+        with open(path, encoding="utf-8") as fh:
+            return fh.read()
+
+    # --- mengganti tautan menurut usulan ---
+
+    def test_fixes_missing_link_from_suggestion(self):
+        skill_dir = self.write_skill(
+            "baca-pdf",
+            "Mengekstrak teks dari PDF.",
+            links=["Lihat [kuirk](reference/kuirk.md)."],
+            reference={"kuirk-csv.md": "kuirk csv\n"},
+        )
+        reference_before = self.read(
+            os.path.join(skill_dir, "reference", "kuirk-csv.md")
+        )
+        other_dir = self.write_skill("kompres-pdf", "Mengompres PDF.")
+
+        code, out = self.run_fix()
+        self.assertEqual(code, 0)
+        self.assertIn(
+            "   diganti: SKILL.md:7 -> reference/kuirk-csv.md "
+            "(dulu reference/kuirk.md)",
+            out,
+        )
+        self.assertIn("   Skill: 2 | diganti: 1 | dibiarkan: 0 | berkas: 1", out)
+
+        text = self.read(os.path.join(skill_dir, "SKILL.md"))
+        self.assertIn("Lihat [kuirk](reference/kuirk-csv.md).", text)
+        self.assertNotIn("reference/kuirk.md)", text)
+        self.assertEqual(
+            self.read(os.path.join(skill_dir, "reference", "kuirk-csv.md")),
+            reference_before,
+        )
+        self.assertEqual(
+            self.read(os.path.join(other_dir, "SKILL.md")),
+            "---\nname: kompres-pdf\ndescription: Mengompres PDF.\n---\n\n"
+            "# Kompres-Pdf\n",
+        )
+
+    # --- tautan tanpa usulan dibiarkan ---
+
+    def test_link_without_suggestion_is_left_alone(self):
+        skill_dir = self.write_skill(
+            "baca-pdf",
+            "Mengekstrak teks dari PDF.",
+            links=[
+                "Lihat [kuirk](reference/kuirk.md).",
+                "Lihat [hilang](docs/xyz.md).",
+            ],
+            reference={"kuirk-csv.md": "kuirk csv\n"},
+        )
+
+        code, out = self.run_fix()
+        self.assertEqual(code, 1)
+        self.assertIn(
+            "   diganti: SKILL.md:7 -> reference/kuirk-csv.md "
+            "(dulu reference/kuirk.md)",
+            out,
+        )
+        self.assertIn(
+            "   dibiarkan: SKILL.md:8 -> docs/xyz.md (tanpa usulan)", out
+        )
+        self.assertIn("   Skill: 1 | diganti: 1 | dibiarkan: 1 | berkas: 1", out)
+
+        text = self.read(os.path.join(skill_dir, "SKILL.md"))
+        self.assertIn("[kuirk](reference/kuirk-csv.md)", text)
+        self.assertIn("[hilang](docs/xyz.md)", text)
+
+        # hanya tautan tanpa usulan yang tersisa: berkas tidak ditulis
+        other_dir = self.write_skill(
+            "kompres-pdf",
+            "Mengompres PDF.",
+            links=["Lihat [hilang](docs/xyz.md)."],
+            reference={"kuirk-csv.md": "lain\n"},
+        )
+        before = self.read(os.path.join(other_dir, "SKILL.md"))
+        code, out = self.run_fix()
+        self.assertEqual(code, 1)
+        self.assertIn(
+            "   dibiarkan: SKILL.md:7 -> docs/xyz.md (tanpa usulan)", out
+        )
+        self.assertIn("   Skill: 2 | diganti: 0 | dibiarkan: 2 | berkas: 0", out)
+        self.assertEqual(self.read(os.path.join(other_dir, "SKILL.md")), before)
+
+    # --- --check tidak menulis ---
+
+    def test_check_reports_plan_without_writing(self):
+        skill_dir = self.write_skill(
+            "baca-pdf",
+            "Mengekstrak teks dari PDF.",
+            links=["Lihat [kuirk](reference/kuirk.md)."],
+            reference={"kuirk-csv.md": "kuirk csv\n"},
+        )
+        skill_md = os.path.join(skill_dir, "SKILL.md")
+        before = self.read(skill_md)
+
+        code, out = self.run_fix("--check")
+        self.assertEqual(code, 1)
+        self.assertIn(
+            "   akan diganti: SKILL.md:7 -> reference/kuirk-csv.md "
+            "(dulu reference/kuirk.md)",
+            out,
+        )
+        self.assertIn(
+            "   Skill: 1 | akan diganti: 1 | dibiarkan: 0 | berkas: 1", out
+        )
+        self.assertIn("   --check: tidak ada berkas yang ditulis", out)
+        self.assertEqual(self.read(skill_md), before)
+
+        code, out = self.run_fix()
+        self.assertEqual(code, 0)
+        self.assertNotIn("akan diganti", out)
+        self.assertNotIn("--check", out)
+        self.assertIn("[kuirk](reference/kuirk-csv.md)", self.read(skill_md))
+
+    # --- berkas reference/, blok kode, dan berkas lain ---
+
+    def test_reference_links_only_outside_fences(self):
+        skill_dir = self.write_skill(
+            "baca-pdf",
+            "Mengekstrak teks dari PDF.",
+            reference={
+                "ada.md": "Teks.\n[k](kuirk.md)\n```\n[blok](kuirk.md)\n```\n",
+                "kuirk-csv.md": "kuirk csv\n",
+            },
+            extra=("catatan.txt", "[luar](reference/kuirk.md)\n"),
+        )
+        reference_file = os.path.join(skill_dir, "reference", "ada.md")
+        other_skill = self.write_skill(
+            "kompres-pdf",
+            "Mengompres PDF.",
+            links=["Lihat [x](reference/hilang.md)."],
+            reference={"hilang.md": "ada\n"},
+        )
+
+        code, out = self.run_fix()
+        self.assertEqual(code, 0)
+        self.assertIn(
+            "   diganti: reference/ada.md:2 -> kuirk-csv.md (dulu kuirk.md)", out
+        )
+        self.assertNotIn("ada.md:4", out)
+        self.assertIn("   Skill: 2 | diganti: 1 | dibiarkan: 0 | berkas: 1", out)
+
+        text = self.read(reference_file)
+        self.assertIn("[k](kuirk-csv.md)", text)
+        self.assertIn("[blok](kuirk.md)", text)
+        self.assertEqual(
+            self.read(os.path.join(skill_dir, "catatan.txt")),
+            "[luar](reference/kuirk.md)\n",
+        )
+        self.assertTrue(
+            self.read(os.path.join(other_skill, "SKILL.md")).endswith(
+                "Lihat [x](reference/hilang.md).\n"
+            )
+        )
+
+    # --- direktori salah ---
+
+    def test_rejects_bad_library(self):
+        missing = os.path.join(self.root, "tidak-ada")
+        err = io.StringIO()
+        with redirect_stdout(io.StringIO()), redirect_stderr(err):
+            code = link_fix.main([missing])
+        self.assertEqual(code, 2)
+        self.assertIn("bukan direktori", err.getvalue())
 
 
 if __name__ == "__main__":
