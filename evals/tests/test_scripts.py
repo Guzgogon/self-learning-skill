@@ -55,6 +55,7 @@ library_catalog = load_script("library_catalog")
 release_notes = load_script("release_notes")
 release_cut = load_script("release_cut")
 catalog_insert = load_script("catalog_insert")
+skill_grep = load_script("skill_grep")
 
 
 def run_quiet(func, *args):
@@ -4307,6 +4308,174 @@ class CatalogInsertTests(unittest.TestCase):
             code = catalog_insert.main([self.library, "--file", directory_target])
         self.assertEqual(code, 2)
         self.assertIn("berupa direktori", err.getvalue())
+
+
+class SkillGrepTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = self.tmp.name
+        self.library = os.path.join(self.root, "pustaka")
+        os.makedirs(self.library)
+
+    def write_skill(self, name, description, reference=None, evals=None, extra=None):
+        skill_dir = os.path.join(self.library, name)
+        os.makedirs(skill_dir, exist_ok=True)
+        with open(os.path.join(skill_dir, "SKILL.md"), "w", encoding="utf-8") as fh:
+            fh.write(
+                "---\nname: %s\ndescription: %s\n---\n\n# %s\n" % (
+                    name, description, name.title(),
+                )
+            )
+        for rel, content in (reference or {}).items():
+            path = os.path.join(skill_dir, "reference", rel)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write(content)
+        if evals is not None:
+            os.makedirs(os.path.join(skill_dir, "evals"), exist_ok=True)
+            with open(
+                os.path.join(skill_dir, "evals", "evals.json"), "w", encoding="utf-8"
+            ) as fh:
+                fh.write(evals)
+        if extra is not None:
+            with open(os.path.join(skill_dir, extra[0]), "w", encoding="utf-8") as fh:
+                fh.write(extra[1])
+        return skill_dir
+
+    def run_grep(self, pattern, library=None):
+        return run_quiet(
+            skill_grep.main, [library or self.library, pattern]
+        )
+
+    def run_grep_err(self, pattern, library=None):
+        err = io.StringIO()
+        with redirect_stdout(io.StringIO()), redirect_stderr(err):
+            code = skill_grep.main([library or self.library, pattern])
+        return code, err.getvalue()
+
+    def read(self, path):
+        with open(path, encoding="utf-8") as fh:
+            return fh.read()
+
+    # --- laporan berkas:baris ---
+
+    def test_reports_file_and_line_matches(self):
+        skill_dir = self.write_skill(
+            "baca-pdf",
+            "Mengekstrak teks dari PDF.",
+            reference={"kuirk.md": "baris satu\ncari target di sini\n"},
+            evals='[{"skills": ["baca-pdf"], "query": "cari target"}]\n',
+        )
+        skill_before = self.read(os.path.join(skill_dir, "SKILL.md"))
+        reference_before = self.read(os.path.join(skill_dir, "reference", "kuirk.md"))
+        listing_before = sorted(os.listdir(self.library))
+
+        code, out = self.run_grep("cari target")
+        self.assertEqual(code, 0)
+        self.assertIn(
+            '== Cari pola "cari target" di %s (1 Skill)' % self.library, out
+        )
+        self.assertIn(
+            'baca-pdf/evals/evals.json:1: [{"skills": ["baca-pdf"], '
+            '"query": "cari target"}]',
+            out,
+        )
+        self.assertIn(
+            "baca-pdf/reference/kuirk.md:2: cari target di sini", out
+        )
+        self.assertIn("   cocok: 2 | berkas: 2 | Skill: 1", out)
+        self.assertLess(
+            out.index("baca-pdf/evals/evals.json:1:"),
+            out.index("baca-pdf/reference/kuirk.md:2:"),
+        )
+
+        # skrip hanya membaca
+        self.assertEqual(sorted(os.listdir(self.library)), listing_before)
+        self.assertEqual(self.read(os.path.join(skill_dir, "SKILL.md")), skill_before)
+        self.assertEqual(
+            self.read(os.path.join(skill_dir, "reference", "kuirk.md")),
+            reference_before,
+        )
+
+    # --- pola regex dan peka huruf ---
+
+    def test_regex_pattern_and_case_sensitivity(self):
+        self.write_skill(
+            "angka",
+            "Menghitung VERSI.",
+            reference={"versi.md": "v1\nv20\nvX\n"},
+        )
+
+        code, out = self.run_grep(r"v[0-9]+")
+        self.assertEqual(code, 0)
+        self.assertIn("angka/reference/versi.md:1: v1", out)
+        self.assertIn("angka/reference/versi.md:2: v20", out)
+        self.assertNotIn("vX", out)
+        self.assertIn("   cocok: 2 | berkas: 1 | Skill: 1", out)
+
+        code, out = self.run_grep(r"^name: \w+$")
+        self.assertEqual(code, 0)
+        self.assertIn("angka/SKILL.md:2: name: angka", out)
+        self.assertIn("   cocok: 1 | berkas: 1 | Skill: 1", out)
+
+        code, out = self.run_grep("versi")
+        self.assertEqual(code, 1)
+        self.assertIn("   tidak ada yang cocok", out)
+        self.assertIn("   cocok: 0 | berkas: 0 | Skill: 0", out)
+
+        code, out = self.run_grep("Menghitung")
+        self.assertEqual(code, 0)
+        self.assertIn("angka/SKILL.md:3: description: Menghitung VERSI.", out)
+
+    # --- tidak ada yang cocok ---
+
+    def test_no_match_returns_one(self):
+        self.write_skill("baca-pdf", "Mengekstrak teks dari PDF.")
+        code, out = self.run_grep("kuirk")
+        self.assertEqual(code, 1)
+        self.assertIn("   tidak ada yang cocok", out)
+        self.assertIn("   cocok: 0 | berkas: 0 | Skill: 0", out)
+
+    # --- hanya SKILL.md, reference/, dan evals/ ---
+
+    def test_only_skill_files_are_searched(self):
+        self.write_skill(
+            "baca-pdf",
+            "Menemukan target.",
+            extra=("catatan.txt", "target di luar bagian Skill\n"),
+        )
+        os.makedirs(os.path.join(self.library, "tanpa-skill-md"))
+        with open(
+            os.path.join(self.library, "tanpa-skill-md", "x.md"), "w",
+            encoding="utf-8",
+        ) as fh:
+            fh.write("target di direktori tanpa SKILL.md\n")
+        with open(
+            os.path.join(self.library, "luar.md"), "w", encoding="utf-8"
+        ) as fh:
+            fh.write("target di akar pustaka\n")
+
+        code, out = self.run_grep("target")
+        self.assertEqual(code, 0)
+        self.assertIn("baca-pdf/SKILL.md:3: description: Menemukan target.", out)
+        self.assertIn("   cocok: 1 | berkas: 1 | Skill: 1", out)
+        self.assertNotIn("catatan.txt", out)
+        self.assertNotIn("tanpa-skill-md", out)
+        self.assertNotIn("luar.md", out)
+
+    # --- masukan salah ---
+
+    def test_rejects_bad_library_and_bad_pattern(self):
+        missing = os.path.join(self.root, "tidak-ada")
+        code, err = self.run_grep_err("x", library=missing)
+        self.assertEqual(code, 2)
+        self.assertIn("bukan direktori", err)
+
+        self.write_skill("baca-pdf", "Mengekstrak teks dari PDF.")
+        code, err = self.run_grep_err("(")
+        self.assertEqual(code, 2)
+        self.assertIn("pola tidak sah", err)
 
 
 if __name__ == "__main__":
