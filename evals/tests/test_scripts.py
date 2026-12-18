@@ -58,6 +58,7 @@ catalog_insert = load_script("catalog_insert")
 skill_grep = load_script("skill_grep")
 link_fix = load_script("link_fix")
 library_stats = load_script("library_stats")
+catalog_check = load_script("catalog_check")
 
 
 def run_quiet(func, *args):
@@ -4843,6 +4844,182 @@ class LibraryStatsTests(unittest.TestCase):
         code, out = self.run_stats()
         self.assertEqual(code, 0)
         self.assertIn("tidak ada direktori berisi SKILL.md di sini", out)
+
+
+class CatalogCheckTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = self.tmp.name
+        self.library = os.path.join(self.root, "pustaka")
+        os.makedirs(self.library)
+        self.target = os.path.join(self.root, "README.md")
+
+    def write_skill(self, name, description):
+        skill_dir = os.path.join(self.library, name)
+        os.makedirs(skill_dir, exist_ok=True)
+        with open(os.path.join(skill_dir, "SKILL.md"), "w", encoding="utf-8") as fh:
+            fh.write(
+                "---\nname: %s\ndescription: %s\n---\n\n# %s\n" % (
+                    name, description, name.title(),
+                )
+            )
+        return skill_dir
+
+    def write_target(self, text):
+        with open(self.target, "w", encoding="utf-8") as fh:
+            fh.write(text)
+
+    def read(self, path):
+        with open(path, encoding="utf-8") as fh:
+            return fh.read()
+
+    def target_with_block(self, block_lines):
+        content = ["# Proyek", "", "Teks atas."]
+        content.append(catalog_check.catalog_insert.START_MARKER)
+        content.extend(block_lines)
+        content.append(catalog_check.catalog_insert.END_MARKER)
+        content.append("## Bagian lain")
+        self.write_target("\n".join(content) + "\n")
+
+    def insert_catalog(self):
+        return run_quiet(
+            catalog_insert.main, [self.library, "--file", self.target]
+        )
+
+    def run_check(self, *extra):
+        return run_quiet(
+            catalog_check.main, [self.library, "--file", self.target] + list(extra)
+        )
+
+    def run_check_err(self, *extra):
+        err = io.StringIO()
+        with redirect_stdout(io.StringIO()), redirect_stderr(err):
+            code = catalog_check.main(
+                [self.library, "--file", self.target] + list(extra)
+            )
+        return code, err.getvalue()
+
+    # --- katalog mutakhir ---
+
+    def test_up_to_date_catalog_returns_zero(self):
+        self.write_skill("baca-pdf", "Mengekstrak teks dari PDF.")
+        self.write_skill("kompres-pdf", "Mengompres PDF.")
+        self.write_target("# Proyek\n")
+        self.write_target(
+            "# Proyek\n%s\n%s\n" % (
+                catalog_check.catalog_insert.START_MARKER,
+                catalog_check.catalog_insert.END_MARKER,
+            )
+        )
+        code, out = self.insert_catalog()
+        self.assertEqual(code, 0)
+        before = self.read(self.target)
+
+        code, out = self.run_check()
+        self.assertEqual(code, 0)
+        self.assertIn("== Periksa katalog %s" % self.target, out)
+        self.assertIn("   pustaka: %s (2 Skill)" % self.library, out)
+        self.assertIn("   katalog sudah mutakhir", out)
+        self.assertIn(
+            "   Skill: 2 | hilang: 0 | kelebihan: 0 | berbeda: 0", out
+        )
+        self.assertEqual(self.read(self.target), before)
+
+    # --- Skill hilang, kelebihan, dan baris berbeda ---
+
+    def test_reports_missing_extra_and_changed_rows(self):
+        self.write_skill("baca-pdf", "Versi baru.")
+        self.write_skill("skill-baru", "Skill baru.")
+        listing_before = sorted(os.listdir(self.library))
+        self.target_with_block([
+            "| Nama | Deskripsi | Status | Klaim Sumber |",
+            "|---|---|---|---|",
+            "| baca-pdf | Versi lama. | - | 0 |",
+            "| skill-lama | Skill lama. | - | 0 |",
+        ])
+        before = self.read(self.target)
+
+        code, out = self.run_check()
+        self.assertEqual(code, 1)
+        self.assertNotIn("katalog sudah mutakhir", out)
+        self.assertIn("   hilang: 1", out)
+        self.assertIn("      - skill-baru", out)
+        self.assertIn("   kelebihan: 1", out)
+        self.assertIn("      - skill-lama", out)
+        self.assertIn("   berbeda: 1", out)
+        self.assertIn("      - baca-pdf", out)
+        self.assertIn("         katalog: | baca-pdf | Versi lama. | - | 0 |", out)
+        self.assertIn("         pustaka: | baca-pdf | Versi baru. | - | 0 |", out)
+        self.assertIn(
+            "   Skill: 2 | hilang: 1 | kelebihan: 1 | berbeda: 1", out
+        )
+
+        # skrip hanya membaca
+        self.assertEqual(self.read(self.target), before)
+        self.assertEqual(sorted(os.listdir(self.library)), listing_before)
+
+    # --- blok kosong: semua Skill hilang ---
+
+    def test_empty_block_lists_every_skill_as_missing(self):
+        self.write_skill("baca-pdf", "Mengekstrak teks dari PDF.")
+        self.write_skill("kompres-pdf", "Mengompres PDF.")
+        self.target_with_block([])
+
+        code, out = self.run_check()
+        self.assertEqual(code, 1)
+        self.assertIn("   hilang: 2", out)
+        self.assertIn("      - baca-pdf", out)
+        self.assertIn("      - kompres-pdf", out)
+        self.assertNotIn("kelebihan:", out)
+        self.assertNotIn("berbeda:", out)
+        self.assertIn(
+            "   Skill: 2 | hilang: 2 | kelebihan: 0 | berbeda: 0", out
+        )
+
+    # --- penanda tidak sah ---
+
+    def test_marker_problems_fail_with_clear_message(self):
+        self.write_skill("baca-pdf", "Mengekstrak teks dari PDF.")
+        start = catalog_check.catalog_insert.START_MARKER
+        end = catalog_check.catalog_insert.END_MARKER
+        cases = [
+            ("# Proyek\n\nTanpa penanda.\n", "penanda mulai tidak ditemukan"),
+            ("# Proyek\n%s\nIsi lama.\n" % start, "penanda selesai tidak ditemukan"),
+            ("# Proyek\n%s\n%s\n" % (end, start), "penanda selesai muncul sebelum penanda mulai"),
+            ("# Proyek\n%s\n%s\n%s\n" % (start, end, start), "penanda mulai lebih dari satu"),
+        ]
+        for text, message in cases:
+            self.write_target(text)
+            code, err = self.run_check_err()
+            self.assertEqual(code, 2, message)
+            self.assertIn(message, err)
+            self.assertEqual(self.read(self.target), text)
+
+    # --- direktori dan berkas tujuan salah ---
+
+    def test_rejects_bad_library_and_target(self):
+        missing = os.path.join(self.root, "tidak-ada")
+        err = io.StringIO()
+        with redirect_stdout(io.StringIO()), redirect_stderr(err):
+            code = catalog_check.main([missing, "--file", self.target])
+        self.assertEqual(code, 2)
+        self.assertIn("bukan direktori", err.getvalue())
+
+        missing_target = os.path.join(self.root, "tidak-ada.md")
+        err = io.StringIO()
+        with redirect_stdout(io.StringIO()), redirect_stderr(err):
+            code = catalog_check.main([self.library, "--file", missing_target])
+        self.assertEqual(code, 2)
+        self.assertIn("tidak ditemukan", err.getvalue())
+
+        directory_target = os.path.join(self.root, "folder")
+        os.makedirs(directory_target)
+        err = io.StringIO()
+        with redirect_stdout(io.StringIO()), redirect_stderr(err):
+            code = catalog_check.main([self.library, "--file", directory_target])
+        self.assertEqual(code, 2)
+        self.assertIn("berupa direktori", err.getvalue())
 
 
 if __name__ == "__main__":
