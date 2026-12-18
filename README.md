@@ -35,7 +35,10 @@ self-learning/
 │   ├── library-pack.md         # isi arsip pustaka + manifest.json
 │   ├── library-unpack.md       # periksa manifest lalu pulihkan Skill dari arsip
 │   ├── library-diff.md         # bandingkan arsip dengan pustaka saat ini
-│   └── link-check.md           # periksa tautan relatif Skill + usulan jalur
+│   ├── link-check.md           # periksa tautan relatif Skill + usulan jalur
+│   ├── library-slice.md        # kemas hanya Skill terpilih (nama/pola) ke arsip zip
+│   ├── library-catalog.md      # katalog Markdown: nama, deskripsi, status, klaim
+│   └── release-notes.md        # catatan rilis Markdown dari dua arsip/pustaka
 ├── scripts/
 │   ├── scaffold_skill.py       # buat kerangka Skill baru yang sudah valid
 │   ├── validate_skill.py       # validator struktur (exit code 1 bila ERROR)
