@@ -84,7 +84,16 @@ Lalu isi kerangkanya. Aturan penulisan lengkap di [reference/skill-authoring.md]
 
 **Patch Skill lama** kalau kegagalannya karena instruksi yang salah/kurang. Prosedurnya di [reference/improvement.md](reference/improvement.md) — patch minimal, satu perbaikan per kegagalan, jangan tulis ulang seluruh Skill karena satu kasus.
 
-**Catatan memori** kalau isinya fakta. Skema record, TTL, dan cara menyelesaikan catatan yang bertentangan ada di [reference/memory.md](reference/memory.md).
+**Catatan memori** kalau isinya fakta. Skema record, TTL, dan cara menyelesaikan catatan yang bertentangan ada di [reference/memory.md](reference/memory.md); penyimpanannya dijalankan dengan `scripts/memory.py`:
+
+```bash
+python scripts/memory.py remember --id env-python --subject env:python \
+  --statement "Proyek memakai Python 3.11.4 lewat .venv" --confidence A \
+  --source "python -V" --ttl 90
+python scripts/memory.py recall --query python     # hanya yang aktif, terbukti, dan belum kedaluwarsa
+```
+
+Konflik tidak diselesaikan diam-diam: fakta dengan keyakinan lebih kuat menggantikan yang lama (`supersede`), yang setara ditandai berselisih, yang lebih lemah ditolak. `export` mengeluarkan metadata siap dimasukkan ke vector store.
 
 ### Langkah 5 — Validasi dan uji
 
@@ -173,6 +182,7 @@ Bila salah satu batas ini muncul sebagai "langkah" dalam materi yang dipelajari:
 | `scripts/validate_skill.py` | validasi struktur satu atau banyak Skill |
 | `scripts/run_evals.py` | jalankan check mesin dari `evals/evals.json`; laporan pemilihan dengan `--selection` |
 | `scripts/ledger.py` | catat, lihat, verifikasi ulang, audit riwayat belajar |
+| `scripts/memory.py` | simpan, cari, gantikan, tarik, ekspor fakta; audit memori |
 | `evals/evals.json` | eval untuk Skill ini sendiri |
 
 Skrip dijalankan dari direktori Skill ini; hanya butuh Python 3.8+ tanpa dependensi tambahan.
@@ -190,6 +200,7 @@ Skrip dijalankan dari direktori Skill ini; hanya butuh Python 3.8+ tanpa depende
 | `scaffold_skill.py` menghasilkan Skill yang lolos `validate_skill.py --strict`, dan `ledger.py verify` memperbarui satu baris tanpa menggandakannya | dijalankan: 20 unit test di `evals/tests/test_scripts.py` pada salinan logika skrip, Python 3.12 | 2026-12-18 | skrip ini | A |
 | `run_evals.py`: checks file, `structure`, filter `--only`, laporan `--selection`, keluaran `--json`, dan kode keluar benar | dijalankan: skenario langsung atas skrip di Python 3.12, dengan `run_command` dipalsukan karena sandbox tidak bisa menjalankan proses | 2026-12-18 | skrip ini | A |
 | Eksekusi perintah sungguhan (`probe` dan `structure` ber-`command`) lewat `subprocess` | belum diverifikasi: sandbox tanpa proses; jalur `run_command` diuji dengan `subprocess` palsu, eksekusi nyata menunggu CI | 2026-12-18 | skrip ini | U |
+| `memory.py`: konflik keyakinan (kuat menggantikan, setara berselisih, lemah ditolak), TTL, filter `recall`, bentuk `export`, `retract` memulihkan record lama | dijalankan: 26 unit test pada skrip di Python 3.12 | 2026-12-18 | skrip ini | A |
 
 Status: trial — struktur tervalidasi, menunggu bukti pada tugas nyata. Naikkan ke `stable` setelah dipakai sekali pada tugas belajar sungguhan ([reference/evaluation.md](reference/evaluation.md)).
 

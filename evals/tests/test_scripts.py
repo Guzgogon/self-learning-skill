@@ -13,6 +13,7 @@ import tempfile
 import types
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
+from datetime import date
 from pathlib import Path
 
 SKILL_DIR = Path(__file__).resolve().parents[2] / "self-learning"
@@ -30,6 +31,7 @@ validate_skill = load_script("validate_skill")
 scaffold_skill = load_script("scaffold_skill")
 ledger = load_script("ledger")
 run_evals = load_script("run_evals")
+memory = load_script("memory")
 
 
 def run_quiet(func, *args):
@@ -582,6 +584,312 @@ class RunEvalsTests(unittest.TestCase):
                 self.assertIn(check["type"], run_evals.CHECK_TYPES)
             if "should_trigger" in case:
                 self.assertIsInstance(case["should_trigger"], bool)
+
+
+class MemoryTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.path = os.path.join(self.tmp.name, "memory.jsonl")
+
+    def run_memory(self, *argv):
+        return run_quiet(memory.main, ["--file", self.path] + list(argv))
+
+    def records(self):
+        return memory.read_records(self.path)[0]
+
+    def remember(self, extra=None, **kwargs):
+        argv = ["remember", "--id", kwargs.get("id", "env-python"),
+                "--statement", kwargs.get("statement", "Proyek memakai Python 3.11"),
+                "--confidence", kwargs.get("confidence", "C")]
+        argv += list(extra or [])
+        return self.run_memory(*argv)
+
+    # --- remember ---
+
+    def test_remember_requires_source_for_strong_confidence(self):
+        code, _ = self.remember(confidence="A")
+        self.assertEqual(code, 2)
+        self.assertEqual(self.records(), [])
+
+    def test_remember_rejects_bad_id_and_empty_statement(self):
+        code, _ = self.run_memory("remember", "--id", "Ada Spasi", "--statement", "x", "--confidence", "C")
+        self.assertEqual(code, 2)
+        code, _ = self.run_memory("remember", "--id", "ok", "--statement", "   ", "--confidence", "C")
+        self.assertEqual(code, 2)
+
+    def test_remember_writes_full_record(self):
+        code, _ = self.remember(
+            "--subject", "env:python", "--source", "python -V", "--ttl", "90",
+            "--tag", "env", "--date", "2026-12-18",
+        )
+        self.assertEqual(code, 0)
+        record = self.records()[0]
+        self.assertEqual(record["id"], "env-python")
+        self.assertEqual(record["subject"], "env:python")
+        self.assertEqual(record["sources"], ["python -V"])
+        self.assertEqual(record["ttl_days"], 90)
+        self.assertEqual(record["tags"], ["env"])
+        self.assertEqual(record["status"], "active")
+        self.assertEqual(record["created"], "2026-12-18")
+        self.assertIsNone(record["supersedes"])
+
+    def test_remember_same_statement_refreshes_verification(self):
+        self.remember(confidence="B", extra=["--source", "docs", "--date", "2026-01-01"])
+        code, _ = self.remember(confidence="B", extra=["--source", "probe", "--date", "2026-06-01"])
+        self.assertEqual(code, 0)
+        rows = self.records()
+        self.assertEqual(len(rows), 1, "fakta yang sama tidak boleh menjadi dua record")
+        self.assertEqual(rows[0]["verified"], "2026-06-01")
+        self.assertEqual(rows[0]["sources"], ["docs", "probe"])
+
+    def test_remember_warns_about_credentials(self):
+        err = io.StringIO()
+        with redirect_stdout(io.StringIO()), redirect_stderr(err):
+            code = memory.main(
+                ["--file", self.path, "remember", "--id", "api", "--confidence", "C",
+                 "--statement", "Kunci ada di .env sebagai API_KEY=x"]
+            )
+        self.assertEqual(code, 0)
+        self.assertIn("kredensial", self.records()[0].get("warning", ""))
+        self.assertIn("WARNING", err.getvalue())
+
+    # --- konflik ---
+
+    def test_stronger_fact_supersedes_older(self):
+        self.remember(confidence="C")
+        code, _ = self.remember(
+            statement="Proyek memakai Python 3.12", confidence="A", extra=["--source", "python -V"]
+        )
+        self.assertEqual(code, 0)
+        rows = self.records()
+        self.assertEqual(len(rows), 2)
+        old, new = rows
+        self.assertEqual(old["status"], "superseded")
+        self.assertEqual(old["superseded_by"], new["id"])
+        self.assertEqual(new["supersedes"], "env-python")
+
+        code, out = run_quiet(memory.main, ["--file", self.path, "recall"])
+        self.assertIn("3.12", out)
+        self.assertNotIn("3.11", out, "fakta yang sudah digantikan tidak boleh muncul di recall")
+
+    def test_equal_confidence_becomes_disputed(self):
+        self.remember(extra=["--source", "a"], confidence="C")
+        code, _ = self.remember(statement="Proyek memakai Python 3.12",
+                                extra=["--source", "b"], confidence="C")
+        self.assertEqual(code, 0)
+        rows = self.records()
+        self.assertEqual([r["status"] for r in rows], ["disputed", "disputed"])
+        code, out = run_quiet(memory.main, ["--file", self.path, "recall"])
+        self.assertNotIn("3.", out, "record berselisih tidak boleh dipakai")
+
+    def test_weaker_fact_is_rejected(self):
+        self.remember(confidence="A", extra=["--source", "probe"], statement="Proyek memakai Python 3.11")
+        code, err = run_quiet(
+            memory.main,
+            ["--file", self.path, "remember", "--id", "env-python",
+             "--statement", "Proyek memakai Python 3.8", "--confidence", "U"],
+        )
+        self.assertEqual(code, 0)
+        rows = self.records()
+        self.assertEqual(len(rows), 1, "fakta lebih lemah tidak boleh menambah record")
+        self.assertEqual(rows[0]["status"], "active")
+        self.assertEqual(rows[0]["confidence"], "A")
+
+    def test_same_id_different_subject_is_refused(self):
+        self.remember(extra=["--subject", "env:python"])
+        code, _ = self.remember(statement="Hal lain", extra=["--subject", "env:node"])
+        self.assertEqual(code, 2)
+        self.assertEqual(len(self.records()), 1)
+
+    # --- supersede dan retract ---
+
+    def test_supersede_explicit(self):
+        self.remember(extra=["--subject", "env:python"], confidence="C")
+        code, _ = self.run_memory(
+            "supersede", "env-python", "--id", "env-python-2",
+            "--statement", "Proyek memakai Python 3.12", "--confidence", "A",
+            "--source", "python -V",
+        )
+        self.assertEqual(code, 0)
+        rows = {r["id"]: r for r in self.records()}
+        self.assertEqual(rows["env-python"]["status"], "superseded")
+        self.assertEqual(rows["env-python-2"]["supersedes"], "env-python")
+        self.assertEqual(rows["env-python-2"]["subject"], "env:python")
+
+    def test_supersede_errors(self):
+        self.remember(confidence="C")
+        code, _ = self.run_memory("supersede", "tidak-ada", "--id", "x",
+                                  "--statement", "x", "--confidence", "C")
+        self.assertEqual(code, 2)
+        code, _ = self.run_memory("supersede", "env-python", "--id", "env-python",
+                                  "--statement", "x", "--confidence", "C")
+        self.assertEqual(code, 2)
+
+    def test_retract_restores_previous(self):
+        self.remember(confidence="C")
+        self.run_memory("supersede", "env-python", "--id", "env-python-2",
+                        "--statement", "Proyek memakai Python 3.12", "--confidence", "A",
+                        "--source", "python -V")
+        code, _ = self.run_memory("retract", "env-python-2", "--note", "versi salah")
+        self.assertEqual(code, 0)
+        rows = {r["id"]: r for r in self.records()}
+        self.assertEqual(rows["env-python-2"]["status"], "retracted")
+        self.assertEqual(rows["env-python-2"]["note"], "versi salah")
+        self.assertEqual(rows["env-python"]["status"], "active", "fakta lama dipulihkan")
+        self.assertNotIn("superseded_by", rows["env-python"])
+
+    def test_retract_unknown_id(self):
+        code, _ = self.run_memory("retract", "tidak-ada")
+        self.assertEqual(code, 2)
+
+    # --- TTL ---
+
+    def test_ttl_expiry(self):
+        self.run_memory("remember", "--id", "kurs", "--statement", "Kurs 1 USD = 16000 IDR",
+                        "--confidence", "B", "--source", "bank", "--ttl", "1",
+                        "--date", "2026-01-01")
+        record = self.records()[0]
+        self.assertFalse(memory.is_fresh(record, date(2026, 1, 3)))
+        self.assertTrue(memory.is_fresh(record, date(2026, 1, 2)))
+
+    def test_null_ttl_never_expires(self):
+        self.run_memory("remember", "--id", "pref", "--statement", "User suka jawaban singkat",
+                        "--confidence", "B", "--source", "user", "--date", "2020-01-01")
+        self.assertTrue(memory.is_fresh(self.records()[0], date(2030, 1, 1)))
+
+    def test_recall_hides_stale_and_unproven(self):
+        self.run_memory("remember", "--id", "lama", "--statement", "Versi runtime 3.10",
+                        "--confidence", "B", "--source", "probe", "--ttl", "30",
+                        "--date", "2020-01-01")
+        self.run_memory("remember", "--id", "ragu", "--statement", "Sepertinya memakai uv",
+                        "--confidence", "U", "--date", "2026-12-18")
+        code, out = run_quiet(memory.main, ["--file", self.path, "recall"])
+        self.assertEqual(code, 0)
+        self.assertIn("Tidak ada record", out)
+
+        code, out = run_quiet(memory.main, ["--file", self.path, "recall", "--include-stale"])
+        self.assertIn("3.10", out)
+        self.assertIn("uv", out)
+
+    def test_recall_filters(self):
+        self.run_memory("remember", "--id", "p", "--statement", "Python 3.11 di .venv",
+                        "--subject", "env:python", "--confidence", "B", "--source", "probe",
+                        "--tag", "python")
+        self.run_memory("remember", "--id", "n", "--statement", "Node 20 dipakai untuk web",
+                        "--subject", "env:node", "--confidence", "B", "--source", "probe")
+
+        _, out = run_quiet(memory.main, ["--file", self.path, "recall", "--query", "python"])
+        self.assertIn("3.11", out)
+        self.assertNotIn("Node 20", out)
+
+        _, out = run_quiet(memory.main, ["--file", self.path, "recall", "--subject", "env:node"])
+        self.assertIn("Node 20", out)
+        self.assertNotIn("3.11", out)
+
+    def test_recall_max_age_overrides_ttl(self):
+        self.run_memory("remember", "--id", "p", "--statement", "Python 3.11",
+                        "--confidence", "B", "--source", "probe", "--ttl", "3650",
+                        "--date", "2026-01-01")
+        _, out = run_quiet(memory.main, ["--file", self.path, "recall", "--max-age", "1"])
+        self.assertIn("Tidak ada record", out)
+        _, out = run_quiet(memory.main, ["--file", self.path, "recall", "--max-age", "1000"])
+        self.assertIn("Python 3.11", out)
+
+    # --- export ---
+
+    def test_export_shape(self):
+        self.run_memory("remember", "--id", "p", "--statement", "Python 3.11 di .venv",
+                        "--subject", "env:python", "--confidence", "B", "--source", "probe",
+                        "--ttl", "90", "--tag", "python")
+        self.run_memory("remember", "--id", "ragu", "--statement", "Mungkin pakai uv",
+                        "--subject", "env:tool", "--confidence", "U")
+        out_path = os.path.join(self.tmp.name, "export.jsonl")
+        code, out = run_quiet(memory.main, ["--file", self.path, "export", "--out", out_path])
+        self.assertEqual(code, 0)
+        self.assertIn("1 record diekspor", out)
+
+        with open(out_path, encoding="utf-8") as fh:
+            lines = [json.loads(line) for line in fh if line.strip()]
+        self.assertEqual(len(lines), 1, "keyakinan U tidak ikut diekspor")
+        item = lines[0]
+        self.assertEqual(item["id"], "p")
+        self.assertTrue(item["text"].startswith("env:python - "))
+        self.assertEqual(
+            sorted(item["metadata"]),
+            sorted(["id", "kind", "subject", "confidence", "verified", "ttl_days", "status", "tags"]),
+        )
+        self.assertEqual(item["metadata"]["ttl_days"], 90)
+
+    def test_export_skips_inactive_and_stale(self):
+        self.run_memory("remember", "--id", "lama", "--statement", "Versi 3.10",
+                        "--confidence", "B", "--source", "probe",
+                        "--date", "2020-01-01", "--ttl", "5")
+        code, out = run_quiet(memory.main, ["--file", self.path, "export"])
+        self.assertEqual(code, 0)
+        self.assertIn("Tidak ada record", out)
+
+    def test_export_to_stdout(self):
+        self.run_memory("remember", "--id", "p", "--statement", "Python 3.11",
+                        "--confidence", "B", "--source", "probe")
+        code, out = run_quiet(memory.main, ["--file", self.path, "export"])
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(out.strip())["id"], "p")
+
+    # --- list dan audit ---
+
+    def test_list_filters_and_limit(self):
+        for index in range(3):
+            self.run_memory("remember", "--id", "cat-%d" % index, "--statement", "Fakta %d" % index,
+                            "--subject", "a" if index == 2 else "b", "--confidence", "C")
+        _, out = run_quiet(memory.main, ["--file", self.path, "list", "--subject", "a"])
+        self.assertIn("Fakta 2", out)
+        self.assertNotIn("Fakta 0", out)
+        _, out = run_quiet(memory.main, ["--file", self.path, "list", "--limit", "1"])
+        self.assertIn("1 dari 3 record", out)
+
+    def test_audit_finds_problems(self):
+        self.run_memory("remember", "--id", "lama", "--statement", "Versi 3.10",
+                        "--confidence", "B", "--source", "probe",
+                        "--date", "2020-01-01", "--ttl", "5")
+        self.run_memory("remember", "--id", "ragu", "--statement", "Mungkin uv",
+                        "--confidence", "U")
+        self.run_memory("remember", "--id", "tanpa-sumber", "--statement", "Entah",
+                        "--confidence", "C")
+        self.run_memory("remember", "--id", "d", "--statement", "Nilai X", "--confidence", "C",
+                        "--subject", "konflik")
+        self.run_memory("remember", "--id", "d", "--statement", "Nilai Y", "--confidence", "C",
+                        "--subject", "konflik")
+
+        code, out = run_quiet(memory.main, ["--file", self.path, "audit", "--max-age", "30"])
+        self.assertEqual(code, 1, "audit dengan temuan keluar dengan kode 1")
+        self.assertIn("Kedaluwarsa", out)
+        self.assertIn("Belum terbukti", out)
+        self.assertIn("Berselisih", out)
+        self.assertIn("tanpa-sumber", out)
+        self.assertIn("subject 'konflik'", out)
+
+    def test_audit_clean_exits_zero(self):
+        self.run_memory("remember", "--id", "p", "--statement", "Python 3.11",
+                        "--confidence", "B", "--source", "probe")
+        code, out = run_quiet(memory.main, ["--file", self.path, "audit", "--max-age", "30"])
+        self.assertEqual(code, 0)
+        self.assertIn("temuan audit: 0", out)
+
+    # --- ketahanan berkas ---
+
+    def test_corrupt_line_skipped(self):
+        with open(self.path, "w", encoding="utf-8") as fh:
+            fh.write('{"id": "ok", "statement": "x", "confidence": "C", "status": "active"}\n')
+            fh.write("bukan json\n")
+            fh.write('{"statement": "tanpa id"}\n')
+        rows, index = memory.read_records(self.path)
+        self.assertEqual(len(rows), 1)
+        self.assertIn("ok", index)
+
+    def test_slugify(self):
+        self.assertEqual(memory.slugify("Env: Python Toolchain!"), "env:-python-toolchain")
+        self.assertEqual(memory.slugify(""), "")
 
 
 if __name__ == "__main__":

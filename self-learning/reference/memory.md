@@ -91,7 +91,15 @@ def recall(store, query, today, max_age_days=None):
     return [h for h in hits if is_fresh(h.metadata, today, max_age_days)]
 ```
 
-Tanpa vector store: satu berkas JSONL per `subject` sudah cukup sampai ratusan record, dan lebih mudah diaudit.
+Tanpa vector store: satu berkas JSONL per `subject` sudah cukup sampai ratusan record, dan lebih mudah diaudit. `python scripts/memory.py export --out memory-export.jsonl` menghasilkan satu baris per record aktif yang layak dipakai:
+
+```json
+{"id": "env-python", "text": "env:python - Proyek memakai Python 3.11.4 lewat .venv",
+ "metadata": {"id": "env-python", "kind": "fact", "subject": "env:python", "confidence": "A",
+              "verified": "2026-12-18", "ttl_days": 90, "status": "active", "tags": ["env"]}}
+```
+
+`text` untuk di-embed, `metadata` untuk filter. Record yang `retracted`, `superseded`, `disputed`, berkeyakinan `U`, atau sudah lewat TTL tidak diekspor — titik usang di vector store lebih berbahaya daripada tidak ada titik.
 
 ## Yang tidak masuk memori
 
@@ -103,7 +111,9 @@ Tanpa vector store: satu berkas JSONL per `subject` sudah cukup sampai ratusan r
 ## Pemeliharaan
 
 ```bash
-python scripts/ledger.py audit --max-age 90
+python scripts/memory.py audit
 ```
 
 Yang dicari: record lewat TTL, keyakinan `U` yang menganggur terlalu lama (hapus atau buktikan), dan record `disputed` yang tak pernah selesai. Record `U` yang lebih dari 30 hari dan tidak pernah dipakai adalah kandidat penghapusan — memori yang tidak dipercaya tidak layak disimpan.
+
+Audit juga menandai record tanpa `sources`. Keluar dengan kode 1 bila ada temuan, sehingga bisa dipakai sebagai langkah pemeriksaan sebelum memori dipercaya.

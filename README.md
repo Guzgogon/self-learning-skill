@@ -20,10 +20,11 @@ self-learning/
 │   ├── scaffold_skill.py       # buat kerangka Skill baru yang sudah valid
 │   ├── validate_skill.py       # validator struktur (exit code 1 bila ERROR)
 │   ├── run_evals.py            # jalankan check mesin dari evals/evals.json
-│   └── ledger.py               # riwayat belajar + audit
+│   ├── ledger.py               # riwayat belajar + audit
+│   └── memory.py               # fakta jangka panjang: simpan, cari, ekspor
 └── evals/
     ├── evals.json              # evaluasi untuk Skill ini sendiri
-    └── tests/test_scripts.py   # unit test untuk keempat skrip
+    └── tests/test_scripts.py   # unit test untuk kelima skrip
 
 .github/workflows/test.yml      # jalankan validator + unit test di CI
 ```
@@ -69,6 +70,9 @@ Kalau agent Anda bukan Claude Code tapi memakai format Agent Skills (API `contai
 | Catat satu pelajaran | `python scripts/ledger.py add --gap "..." --decision skill --target <nama> --confidence B` |
 | Lihat riwayat | `python scripts/ledger.py list` |
 | Audit kesehatan pustaka Skill | `python scripts/ledger.py audit --skills-dir ~/.claude/skills` |
+| Simpan satu fakta | `python scripts/memory.py remember --id <id> --statement "..." --confidence B --source <probe>` |
+| Cari fakta yang boleh dipakai | `python scripts/memory.py recall --query <kata>` |
+| Ekspor memori untuk vector store | `python scripts/memory.py export --out memory-export.jsonl` |
 
 Ledger tersimpan di `.learning/ledger.jsonl` (bisa dipindah dengan `--file`), satu JSON per baris. `add` menambah baris; `verify` memperbarui baris dengan id yang sama, sehingga satu pelajaran tetap satu catatan.
 
