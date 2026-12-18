@@ -43,11 +43,12 @@ self-learning/
 │   ├── skill_merge.py          # gabungkan dua Skill yang tumpang tindih jadi draf baru
 │   ├── selection_eval.py       # uji pemilihan Skill dari deskripsi, tanpa model
 │   ├── stale_skills.py         # saran arsip/gabung untuk Skill yang lama, hanya membaca
+│   ├── library_health.py       # papan kesehatan pustaka: semua pemeriksaan, hanya membaca
 │   ├── ledger.py               # riwayat belajar + audit
 │   └── memory.py               # fakta jangka panjang: simpan, cari, ekspor
 └── evals/
     ├── evals.json              # evaluasi untuk Skill ini sendiri
-    └── tests/test_scripts.py   # unit test untuk keempat belas skrip
+    └── tests/test_scripts.py   # unit test untuk kelima belas skrip
 
 .github/workflows/test.yml      # jalankan validator + unit test di CI
 
@@ -135,6 +136,7 @@ Kalau agent Anda bukan Claude Code tapi memakai format Agent Skills (API `contai
 | Gabungkan dua Skill yang tumpang tindih | `python scripts/skill_merge.py <skill-a> <skill-b> --name <nama-baru>` |
 | Uji pemilihan Skill dari deskripsi | `python scripts/selection_eval.py ~/.claude/skills` |
 | Saran pengarsipan Skill lama | `python scripts/stale_skills.py ~/.claude/skills` |
+| Papan kesehatan satu pustaka | `python scripts/library_health.py ~/.claude/skills` |
 | Simpan satu fakta | `python scripts/memory.py remember --id <id> --statement "..." --confidence B --source <probe>` |
 | Cari fakta yang boleh dipakai | `python scripts/memory.py recall --query <kata>` |
 | Ekspor memori untuk vector store | `python scripts/memory.py export --out memory-export.jsonl` |

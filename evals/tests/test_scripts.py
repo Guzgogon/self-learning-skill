@@ -42,6 +42,7 @@ source_audit = load_script("source_audit")
 skill_merge = load_script("skill_merge")
 selection_eval = load_script("selection_eval")
 stale_skills = load_script("stale_skills")
+library_health = load_script("library_health")
 
 
 def run_quiet(func, *args):
@@ -2465,6 +2466,202 @@ class StaleSkillsTests(unittest.TestCase):
     def test_months_before_clamps_day(self):
         self.assertEqual(stale_skills.months_before(date(2026, 3, 31), 1), date(2026, 2, 28))
         self.assertEqual(stale_skills.months_before(date(2026, 1, 15), 2), date(2025, 11, 15))
+
+
+class LibraryHealthTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = self.tmp.name
+        self.library = os.path.join(self.root, "skills")
+        os.makedirs(self.library)
+        self.ledger_path = os.path.join(self.root, "ledger.jsonl")
+
+    def today(self):
+        return date.today().isoformat()
+
+    def write_skill(self, name, description="Mengolah X. Gunakan saat X.", status="trial",
+                    sumber_rows=None, with_evals=True):
+        skill_dir = os.path.join(self.library, name)
+        os.makedirs(skill_dir, exist_ok=True)
+        lines = [
+            "---", "name: %s" % name,
+            "description: %s" % description, "---", "",
+            "# %s" % name.title(), "",
+        ]
+        if sumber_rows is not None:
+            lines += ["## Sumber", "", "| Klaim | Sumber | Tanggal | Versi | Keyakinan |",
+                      "|---|---|---|---|---|"]
+            lines += list(sumber_rows)
+            lines += [""]
+        if status:
+            lines += ["Status: %s" % status, ""]
+        with open(os.path.join(skill_dir, "SKILL.md"), "w", encoding="utf-8") as fh:
+            fh.write("\n".join(lines))
+        if with_evals:
+            os.makedirs(os.path.join(skill_dir, "evals"), exist_ok=True)
+        return skill_dir
+
+    def fresh_row(self, text="Klaim segar"):
+        return "| %s | https://docs.example/x | %s | 1.0 | B |" % (text, self.today())
+
+    def add_ledger(self, target):
+        argv = [
+            "--file", self.ledger_path, "add",
+            "--gap", "gap untuk %s" % target,
+            "--decision", "skill",
+            "--target", target,
+            "--confidence", "C",
+            "--date", self.today(),
+        ]
+        code, _ = run_quiet(ledger.main, argv)
+        self.assertEqual(code, 0)
+
+    def run_health(self, *extra):
+        return run_quiet(
+            library_health.main, [self.library, "--file", self.ledger_path] + list(extra)
+        )
+
+    # --- papan dan urutan temuan ---
+
+    def test_board_orders_findings_and_names_next_action(self):
+        self.write_skill(
+            "skill-rusak",
+            description="Mengolah <X> saat X.",
+            status="draft",
+            sumber_rows=[
+                "| Klaim U | https://docs.example/u | %s | 1.0 | U |" % self.today(),
+                "| Klaim kosong | - | %s | 1.0 | B |" % self.today(),
+            ],
+            with_evals=False,
+        )
+        code, out = self.run_health()
+        self.assertEqual(code, 0)
+        self.assertIn("== skill-rusak", out)
+        self.assertIn("[validasi] ERROR frontmatter.description mengandung tag mirip XML", out)
+        self.assertIn("aksi: python scripts/validate_skill.py", out)
+        self.assertIn("aksi: python scripts/source_audit.py", out)
+        self.assertIn("aksi: python scripts/promote.py", out)
+        self.assertIn("bila siap, atau arsipkan", out)
+        self.assertIn("aksi: python scripts/stale_skills.py", out)
+        self.assertIn("Klaim kosong [tanpa sumber] — belum ada sumber", out)
+        self.assertIn(
+            "Klaim U [U] — buka ulang https://docs.example/u lalu perbarui tanggal dan versi",
+            out,
+        )
+
+        error_pos = out.index("[validasi] ERROR")
+        warning_pos = out.index("[validasi] WARNING")
+        missing_pos = out.index("[sumber] Klaim kosong")
+        u_pos = out.index("[sumber] Klaim U")
+        draft_pos = out.index("[arsip] draft: belum pernah dipromosikan")
+        old_pos = out.index("[arsip] catatan lama: tidak ada catatan di ledger")
+        self.assertTrue(error_pos < warning_pos < missing_pos < u_pos < draft_pos < old_pos)
+        self.assertIn("Skill: 1 | dengan temuan: 1 | temuan: 6", out)
+
+    def test_healthy_skill_gets_clean_board(self):
+        self.write_skill("skill-sehat", sumber_rows=[self.fresh_row()])
+        self.add_ledger("skill-sehat")
+        code, out = self.run_health()
+        self.assertEqual(code, 0)
+        self.assertIn("== skill-sehat", out)
+        self.assertIn("[OK] tidak ada temuan", out)
+        self.assertIn("Skill: 1 | dengan temuan: 0 | temuan: 0", out)
+
+    # --- pasangan mirip ---
+
+    def test_similar_gabung_pair_points_to_merge_action(self):
+        desc_a = (
+            "Mengekstrak teks dan tabel dari PDF, mengisi formulir, menggabungkan dokumen. "
+            "Gunakan saat menangani berkas PDF atau saat user menyebut PDF, formulir, "
+            "atau ekstraksi dokumen."
+        )
+        desc_b = (
+            "Mengekstrak teks dan tabel dari PDF, mengisi formulir, menggabungkan halaman. "
+            "Gunakan saat menangani berkas PDF atau saat user menyebut PDF, formulir, "
+            "atau ekstraksi dokumen."
+        )
+        self.write_skill("memproses-pdf", description=desc_a, sumber_rows=[self.fresh_row()])
+        self.write_skill("mengolah-pdf", description=desc_b, sumber_rows=[self.fresh_row()])
+        self.add_ledger("memproses-pdf")
+        self.add_ledger("mengolah-pdf")
+
+        code, out = self.run_health()
+        self.assertEqual(code, 0)
+        self.assertIn("[mirip] pasangan GABUNG dengan mengolah-pdf (kemiripan 0.75)", out)
+        self.assertIn("[mirip] pasangan GABUNG dengan memproses-pdf (kemiripan 0.75)", out)
+        self.assertIn("aksi: python scripts/skill_merge.py", out)
+        self.assertIn("--name <nama-baru>", out)
+        self.assertIn("Skill: 2 | dengan temuan: 2 | temuan: 2", out)
+
+    def test_similar_sempit_pair_points_to_description_narrowing(self):
+        desc_a = (
+            "Membaca kotak masuk Gmail, menyaring pesan, dan menandai email penting. "
+            "Gunakan saat user menyebut email, kotak masuk, atau Gmail."
+        )
+        desc_b = (
+            "Mengirim email lewat Gmail dengan lampiran dan jadwal kirim. "
+            "Gunakan saat user menyebut pesan, email, kotak masuk, atau Gmail."
+        )
+        self.write_skill("membaca-email", description=desc_a, sumber_rows=[self.fresh_row()])
+        self.write_skill("mengirim-email", description=desc_b, sumber_rows=[self.fresh_row()])
+        self.add_ledger("membaca-email")
+        self.add_ledger("mengirim-email")
+
+        code, out = self.run_health()
+        self.assertEqual(code, 0)
+        self.assertIn(
+            "[mirip] pasangan SEMPIT dengan mengirim-email (kemiripan 0.38)", out
+        )
+        self.assertIn("persempit salah satu deskripsi", out)
+        self.assertIn("aksi: python scripts/skill_index.py", out)
+
+    # --- hanya membaca, dan ketahanan ---
+
+    def test_script_only_reads_files(self):
+        skill_dir = self.write_skill(
+            "skill-rusak",
+            description="Mengolah <X> saat X.",
+            sumber_rows=[self.fresh_row()],
+        )
+        skill_md = os.path.join(skill_dir, "SKILL.md")
+        before_text = self.read(skill_md)
+        before_listing = sorted(os.listdir(self.library))
+
+        code, _ = self.run_health()
+        self.assertEqual(code, 0)
+        self.assertEqual(self.read(skill_md), before_text)
+        self.assertEqual(sorted(os.listdir(self.library)), before_listing)
+        self.assertEqual(sorted(os.listdir(skill_dir)), ["SKILL.md", "evals"])
+
+    def read(self, path):
+        with open(path, encoding="utf-8") as fh:
+            return fh.read()
+
+    def test_empty_library_invalid_directory_and_negative_args(self):
+        code, out = self.run_health()
+        self.assertEqual(code, 0)
+        self.assertIn("tidak ada direktori berisi SKILL.md", out)
+
+        code, _ = run_quiet(library_health.main, [os.path.join(self.root, "tidak-ada")])
+        self.assertEqual(code, 2)
+
+        self.write_skill("skill-sehat", sumber_rows=[self.fresh_row()])
+        code, _ = self.run_health("--months", "-1")
+        self.assertEqual(code, 2)
+        code, _ = self.run_health("--max-age", "-1")
+        self.assertEqual(code, 2)
+
+    def test_non_skill_entries_are_skipped(self):
+        self.write_skill("skill-sehat", sumber_rows=[self.fresh_row()])
+        os.makedirs(os.path.join(self.library, "tanpa-skill-md"))
+        with open(os.path.join(self.library, "catatan.txt"), "w", encoding="utf-8") as fh:
+            fh.write("bukan skill\n")
+        code, out = self.run_health()
+        self.assertEqual(code, 0)
+        self.assertIn("== skill-sehat", out)
+        self.assertNotIn("tanpa-skill-md", out)
+        self.assertIn("Skill: 1 |", out)
 
 
 if __name__ == "__main__":
