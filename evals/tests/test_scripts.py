@@ -48,6 +48,7 @@ skill_find = load_script("skill_find")
 library_pack = load_script("library_pack")
 library_unpack = load_script("library_unpack")
 library_diff = load_script("library_diff")
+link_check = load_script("link_check")
 
 
 def run_quiet(func, *args):
@@ -3324,6 +3325,122 @@ class LibraryDiffTests(unittest.TestCase):
         code, err = self.run_diff_err(self.left, not_zip)
         self.assertEqual(code, 2)
         self.assertIn("bukan arsip zip", err)
+
+
+class LinkCheckTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = self.tmp.name
+        self.library = os.path.join(self.root, "skills")
+        os.makedirs(self.library)
+
+    def write_skill(self, name, skill_md, reference=None):
+        skill_dir = os.path.join(self.library, name)
+        os.makedirs(skill_dir, exist_ok=True)
+        with open(os.path.join(skill_dir, "SKILL.md"), "w", encoding="utf-8") as fh:
+            fh.write(skill_md)
+        for rel, content in (reference or {}).items():
+            path = os.path.join(skill_dir, "reference", rel)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write(content)
+        return skill_dir
+
+    def run_check(self, *extra):
+        return run_quiet(link_check.main, [self.library] + list(extra))
+
+    def read(self, path):
+        with open(path, encoding="utf-8") as fh:
+            return fh.read()
+
+    # --- tautan yang benar ---
+
+    def test_valid_links_in_skill_and_reference_pass(self):
+        self.write_skill(
+            "sehat",
+            "# Sehat\n\n"
+            "Lihat [detail](reference/ada.md) dan [isi](#bagian).\n"
+            "Eksternal [docs](https://example.com/x).\n\n"
+            "```\n[contoh](reference/tidak-ada.md)\n```\n",
+            reference={"ada.md": "Balik ke [SKILL](../SKILL.md).\n"},
+        )
+        code, out = self.run_check()
+        self.assertEqual(code, 0)
+        self.assertIn("tidak ada tautan bermasalah", out)
+        self.assertIn(
+            "Skill: 1 | berkas: 2 | tautan: 2 | bermasalah: 0 | hilang: 0 | keluar: 0", out
+        )
+
+    # --- tautan bermasalah ---
+
+    def test_missing_links_are_reported_with_suggestion(self):
+        self.write_skill(
+            "rusak",
+            "# Rusak\n\nLihat [detail](reference/kuirk.md).\n",
+            reference={"kuirk-csv.md": "isi\n"},
+        )
+        self.write_skill(
+            "rusak-ref",
+            "# Rusak Ref\n",
+            reference={
+                "ada.md": "Lihat [x](kurang.md).\n",
+                "kurang-satu.md": "isi\n",
+            },
+        )
+        code, out = self.run_check()
+        self.assertEqual(code, 1)
+        self.assertIn("[tidak ada] SKILL.md:3 -> reference/kuirk.md", out)
+        self.assertIn("usulan: reference/kuirk-csv.md", out)
+        self.assertIn("[tidak ada] reference/ada.md:1 -> kurang.md", out)
+        self.assertIn("usulan: kurang-satu.md", out)
+        self.assertIn("bermasalah: 2 | hilang: 2 | keluar: 0", out)
+
+    def test_links_leaving_the_skill_directory_are_flagged(self):
+        self.write_skill(
+            "keluar",
+            "[a](../skill-lain/rahasia.md)\n[b](../rahasia.md)\n",
+            reference={"rahasia.md": "isi\n"},
+        )
+        code, out = self.run_check()
+        self.assertEqual(code, 1)
+        self.assertIn("[keluar] SKILL.md:1 -> ../skill-lain/rahasia.md", out)
+        self.assertIn("[keluar] SKILL.md:2 -> ../rahasia.md", out)
+        self.assertIn("usulan: reference/rahasia.md", out)
+        self.assertIn("bermasalah: 2 | hilang: 0 | keluar: 2", out)
+
+    # --- hanya membaca dan masukan ---
+
+    def test_script_only_reads(self):
+        skill_dir = self.write_skill(
+            "rusak",
+            "[detail](reference/hilang.md)\n",
+            reference={"ada.md": "isi\n"},
+        )
+        before = self.read(os.path.join(skill_dir, "SKILL.md"))
+        listing = sorted(os.listdir(skill_dir))
+
+        code, _ = self.run_check()
+        self.assertEqual(code, 1)
+        self.assertEqual(self.read(os.path.join(skill_dir, "SKILL.md")), before)
+        self.assertEqual(sorted(os.listdir(skill_dir)), listing)
+
+    def test_empty_library_invalid_directory_and_non_skill_entries(self):
+        code, out = self.run_check()
+        self.assertEqual(code, 0)
+        self.assertIn("tidak ada direktori berisi SKILL.md", out)
+
+        code, _ = run_quiet(link_check.main, [os.path.join(self.root, "tidak-ada")])
+        self.assertEqual(code, 2)
+
+        self.write_skill("sehat", "Lihat [isi](#bagian).\n")
+        os.makedirs(os.path.join(self.library, "tanpa-skill-md"))
+        with open(os.path.join(self.library, "catatan.txt"), "w", encoding="utf-8") as fh:
+            fh.write("bukan skill\n")
+        code, out = self.run_check()
+        self.assertEqual(code, 0)
+        self.assertIn("Skill: 1 |", out)
+        self.assertNotIn("tanpa-skill-md", out)
 
 
 if __name__ == "__main__":
