@@ -75,5 +75,9 @@ Atau jalankan check mesin yang sama dengan `python self-learning/scripts/run_eva
 | `DictReader` mengisi kolom kurang dengan `restval` (default `None`) dan menaruh kolom lebih di `restkey` | idem | 2026-12-18 | Python 3.15.3 docs | B |
 | `DictWriter` mewajibkan `fieldnames`; key berlebih memicu `ValueError` kecuali `extrasaction='ignore'` | idem | 2026-12-18 | Python 3.15.3 docs | B |
 | `csv.field_size_limit()` mengembalikan dan mengubah batas ukuran field; `Sniffer` adalah heuristik | idem | 2026-12-18 | Python 3.15.3 docs | B |
+| Default `csv.field_size_limit()` adalah 131072 | probe di `evals/evals.json`, dijalankan CI | 2026-12-18 | Python 3.8 & 3.12 | A |
+| `reader` mengembalikan nilai sel bertipe `str` | probe di `evals/evals.json`, dijalankan CI | 2026-12-18 | Python 3.8 & 3.12 | A |
+| Baris `DictReader` dengan kolom kurang memberi `None` untuk kolom yang hilang | probe di `evals/evals.json`, dijalankan CI | 2026-12-18 | Python 3.8 & 3.12 | A |
+| `csv.writer` dengan `QUOTE_MINIMAL` mengutip field yang memuat delimiter | probe di `evals/evals.json`, dijalankan CI | 2026-12-18 | Python 3.8 & 3.12 | A |
 
 Status: trial — lolos validasi dan check mesin di `evals/`; belum dipakai pada tugas nyata di luar contoh.

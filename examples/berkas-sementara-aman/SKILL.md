@@ -71,5 +71,9 @@ Atau jalankan check mesin yang sama dengan `python self-learning/scripts/run_eva
 | `mktemp()` deprecated sejak 2.3 karena rawan serangan; gantinya `NamedTemporaryFile(delete=False)` atau `mkstemp()` | idem | 2026-12-18 | Python 3.15.3 docs | B |
 | Membuka ulang berkas sementara lewat nama hanya aman bila direktorinya tepercaya (CWE-377) | idem | 2026-12-18 | Python 3.15.3 docs | B |
 | Di Windows, handle tambahan yang masih terbuka membuat `os.unlink()` gagal dengan `PermissionError` saat keluar blok `NamedTemporaryFile(delete_on_close=False)` | idem | 2026-12-18 | Python 3.15.3 docs | B |
+| `NamedTemporaryFile(delete=False)` membiarkan berkas tetap ada setelah `close()` | probe di `evals/evals.json`, dijalankan CI | 2026-12-18 | Python 3.8 & 3.12 | A |
+| `mkstemp()` membuat berkas nyata yang harus dihapus pemanggil | probe di `evals/evals.json`, dijalankan CI | 2026-12-18 | Python 3.8 & 3.12 | A |
+| `TemporaryDirectory().cleanup()` menghapus direktorinya | probe di `evals/evals.json`, dijalankan CI | 2026-12-18 | Python 3.8 & 3.12 | A |
+| `mkdtemp()` mengembalikan path absolut | probe di `evals/evals.json`, dijalankan CI | 2026-12-18 | Python 3.8 & 3.12 | A |
 
 Status: trial — lolos validasi dan check mesin di `evals/`; belum dipakai pada tugas nyata di luar contoh.
