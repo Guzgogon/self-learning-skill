@@ -41,6 +41,7 @@ progress = load_script("progress")
 source_audit = load_script("source_audit")
 skill_merge = load_script("skill_merge")
 selection_eval = load_script("selection_eval")
+stale_skills = load_script("stale_skills")
 
 
 def run_quiet(func, *args):
@@ -2273,6 +2274,197 @@ class SelectionEvalTests(unittest.TestCase):
         self.assertEqual(ranked[0][1], "baca-pdf")
         self.assertEqual(ranked[1], (0.0, "kompres-gambar"))
         self.assertEqual(selection_eval.score(set(), set()), 0.0)
+
+
+class StaleSkillsTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = self.tmp.name
+        self.library = os.path.join(self.root, "skills")
+        os.makedirs(self.library)
+        self.ledger_path = os.path.join(self.root, "ledger.jsonl")
+
+    def today(self):
+        return date.today().isoformat()
+
+    def days_ago(self, days):
+        return (date.today() - timedelta(days=days)).isoformat()
+
+    def write_skill(self, name, status="trial", sumber_rows=None):
+        skill_dir = os.path.join(self.library, name)
+        os.makedirs(skill_dir, exist_ok=True)
+        lines = [
+            "---", "name: %s" % name,
+            "description: Mengolah X. Gunakan saat X.", "---", "",
+            "# %s" % name.title(), "",
+        ]
+        if sumber_rows is not None:
+            lines += ["## Sumber", "", "| Klaim | Sumber | Tanggal | Versi | Keyakinan |",
+                      "|---|---|---|---|---|"]
+            lines += list(sumber_rows)
+            lines += [""]
+        if status:
+            lines += ["Status: %s" % status, ""]
+        with open(os.path.join(skill_dir, "SKILL.md"), "w", encoding="utf-8") as fh:
+            fh.write("\n".join(lines))
+        return skill_dir
+
+    def add_ledger(self, target, when, decision="skill"):
+        argv = [
+            "--file", self.ledger_path, "add",
+            "--gap", "gap untuk %s" % target,
+            "--decision", decision,
+            "--target", target,
+            "--confidence", "C",
+            "--date", when,
+        ]
+        code, _ = run_quiet(ledger.main, argv)
+        self.assertEqual(code, 0)
+
+    def run_stale(self, *extra):
+        return run_quiet(
+            stale_skills.main, [self.library, "--file", self.ledger_path] + list(extra)
+        )
+
+    def fresh_row(self, text="Klaim segar"):
+        return "| %s | https://docs.example/x | %s | 1.0 | B |" % (text, self.today())
+
+    # --- tiga tanda ---
+
+    def test_flags_draft_stale_sources_and_old_ledger(self):
+        self.write_skill(
+            "skill-lama",
+            status="draft",
+            sumber_rows=[
+                "| Klaim satu | https://docs.example/a | %s | 1.0 | U |" % self.today(),
+                "| Klaim dua | https://docs.example/b | %s | 1.0 | B |" % self.days_ago(200),
+            ],
+        )
+        self.add_ledger("skill-lama", "2020-01-01")
+
+        code, out = self.run_stale()
+        self.assertEqual(code, 0)
+        self.assertIn("== skill-lama", out)
+        self.assertIn("[draft] belum pernah dipromosikan", out)
+        self.assertIn("[sumber usang] semua 2 klaim berlabel U atau lewat 90 hari", out)
+        self.assertIn(
+            "[catatan lama] tidak ada catatan baru sejak 6 bulan (terakhir 2020-01-01)", out
+        )
+        self.assertIn("usulan: arsipkan", out)
+        self.assertIn("belum ada berkas yang dipindahkan", out)
+        self.assertIn(
+            "Skill: 1 | ditandai: 1 | draft: 1 | sumber usang: 1 | catatan lama: 1", out
+        )
+
+    def test_fresh_skill_is_not_flagged(self):
+        self.write_skill(
+            "skill-segar",
+            status="trial",
+            sumber_rows=[
+                "| Klaim satu | https://docs.example/a | %s | 1.0 | U |" % self.today(),
+                self.fresh_row(),
+            ],
+        )
+        self.add_ledger("skill-segar", self.days_ago(5))
+
+        code, out = self.run_stale()
+        self.assertEqual(code, 0)
+        self.assertNotIn("== skill-segar", out)
+        self.assertIn(
+            "Skill: 1 | ditandai: 0 | draft: 0 | sumber usang: 0 | catatan lama: 0", out
+        )
+
+    def test_missing_ledger_entry_counts_as_no_recent_note(self):
+        self.write_skill("skill-baru", status="trial", sumber_rows=[self.fresh_row()])
+        self.write_skill("skill-aktif", status="trial", sumber_rows=[self.fresh_row()])
+        self.add_ledger("skill-aktif", self.today())
+
+        code, out = self.run_stale()
+        self.assertEqual(code, 0)
+        self.assertIn("== skill-baru", out)
+        self.assertIn("[catatan lama] tidak ada catatan di ledger untuk target ini", out)
+        self.assertNotIn("== skill-aktif", out)
+        self.assertIn("Skill: 2 | ditandai: 1 | draft: 0 | sumber usang: 0 | catatan lama: 1", out)
+
+    # --- ambang ---
+
+    def test_months_threshold(self):
+        self.write_skill("skill-lambat", status="trial", sumber_rows=[self.fresh_row()])
+        self.add_ledger("skill-lambat", self.days_ago(120))
+
+        code, out = self.run_stale()
+        self.assertEqual(code, 0)
+        self.assertNotIn("== skill-lambat", out)
+
+        code, out = self.run_stale("--months", "2")
+        self.assertEqual(code, 0)
+        self.assertIn("[catatan lama] tidak ada catatan baru sejak 2 bulan", out)
+        self.assertIn("catatan lama: 1", out)
+
+    def test_max_age_threshold(self):
+        self.write_skill(
+            "skill-sumber",
+            status="trial",
+            sumber_rows=[
+                "| Klaim sedang | https://docs.example/s | %s | 1.0 | B |" % self.days_ago(120)
+            ],
+        )
+        self.add_ledger("skill-sumber", self.today())
+
+        code, out = self.run_stale()
+        self.assertEqual(code, 0)
+        self.assertIn("[sumber usang] semua 1 klaim berlabel U atau lewat 90 hari", out)
+
+        code, out = self.run_stale("--max-age", "200")
+        self.assertEqual(code, 0)
+        self.assertNotIn("== skill-sumber", out)
+        self.assertIn("ditandai: 0", out)
+
+    def test_skill_without_status_or_sumber_is_not_flagged(self):
+        self.write_skill("skill-polos", status="", sumber_rows=None)
+        self.add_ledger("skill-polos", self.today())
+        code, out = self.run_stale()
+        self.assertEqual(code, 0)
+        self.assertNotIn("== skill-polos", out)
+        self.assertIn("Skill: 1 | ditandai: 0", out)
+
+    # --- tidak memindahkan berkas, dan ketahanan ---
+
+    def test_script_only_reads_files(self):
+        skill_dir = self.write_skill(
+            "skill-lama", status="draft", sumber_rows=[self.fresh_row()]
+        )
+        self.add_ledger("skill-lama", self.today())
+        skill_md = os.path.join(skill_dir, "SKILL.md")
+        with open(skill_md, encoding="utf-8") as fh:
+            before = fh.read()
+        listing_before = sorted(os.listdir(self.library))
+
+        code, out = self.run_stale()
+        self.assertEqual(code, 0)
+        self.assertIn("== skill-lama", out)
+        with open(skill_md, encoding="utf-8") as fh:
+            self.assertEqual(fh.read(), before)
+        self.assertEqual(sorted(os.listdir(self.library)), listing_before)
+        self.assertEqual(sorted(os.listdir(skill_dir)), ["SKILL.md"])
+
+    def test_empty_library_and_invalid_arguments(self):
+        code, out = self.run_stale()
+        self.assertEqual(code, 0)
+        self.assertIn("tidak ada direktori berisi SKILL.md", out)
+
+        code, _ = run_quiet(stale_skills.main, [os.path.join(self.root, "tidak-ada")])
+        self.assertEqual(code, 2)
+
+        code, _ = self.run_stale("--months", "-1")
+        self.assertEqual(code, 2)
+        code, _ = self.run_stale("--max-age", "-1")
+        self.assertEqual(code, 2)
+
+    def test_months_before_clamps_day(self):
+        self.assertEqual(stale_skills.months_before(date(2026, 3, 31), 1), date(2026, 2, 28))
+        self.assertEqual(stale_skills.months_before(date(2026, 1, 15), 2), date(2025, 11, 15))
 
 
 if __name__ == "__main__":
