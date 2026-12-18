@@ -54,6 +54,7 @@ library_slice = load_script("library_slice")
 library_catalog = load_script("library_catalog")
 release_notes = load_script("release_notes")
 release_cut = load_script("release_cut")
+catalog_insert = load_script("catalog_insert")
 
 
 def run_quiet(func, *args):
@@ -4113,6 +4114,199 @@ class ReleaseCutTests(unittest.TestCase):
         self.assertEqual(sorted(os.listdir(self.releases)), [
             "release-%s.md" % self.today, "release-%s.zip" % self.today,
         ])
+
+
+class CatalogInsertTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = self.tmp.name
+        self.library = os.path.join(self.root, "pustaka")
+        os.makedirs(self.library)
+        self.target = os.path.join(self.root, "README.md")
+
+    def write_skill(self, name, description):
+        skill_dir = os.path.join(self.library, name)
+        os.makedirs(skill_dir, exist_ok=True)
+        with open(os.path.join(skill_dir, "SKILL.md"), "w", encoding="utf-8") as fh:
+            fh.write(
+                "---\nname: %s\ndescription: %s\n---\n\n# %s\n" % (
+                    name, description, name.title(),
+                )
+            )
+        return skill_dir
+
+    def write_target(self, text):
+        with open(self.target, "w", encoding="utf-8") as fh:
+            fh.write(text)
+
+    def run_insert(self, *extra):
+        return run_quiet(
+            catalog_insert.main, [self.library, "--file", self.target] + list(extra)
+        )
+
+    def run_insert_err(self, *extra):
+        err = io.StringIO()
+        with redirect_stdout(io.StringIO()), redirect_stderr(err):
+            code = catalog_insert.main(
+                [self.library, "--file", self.target] + list(extra)
+            )
+        return code, err.getvalue()
+
+    def read(self, path):
+        with open(path, encoding="utf-8") as fh:
+            return fh.read()
+
+    def target_with_markers(self):
+        return (
+            "# Proyek\n"
+            "\n"
+            "Teks atas.\n"
+            "%s\n"
+            "%s\n"
+            "## Bagian lain\n"
+            "\n"
+            "Teks bawah.\n"
+            % (catalog_insert.START_MARKER, catalog_insert.END_MARKER)
+        )
+
+    # --- menyisipkan dan mengganti blok ---
+
+    def test_inserts_catalog_between_markers(self):
+        self.write_skill("baca-pdf", "Mengekstrak teks dan tabel dari PDF.")
+        self.write_skill("kompres-pdf", "Mengompres PDF ke ukuran kecil.")
+        skill_md = os.path.join(self.library, "baca-pdf", "SKILL.md")
+        skill_before = self.read(skill_md)
+        listing_before = sorted(os.listdir(self.library))
+        self.write_target(self.target_with_markers())
+
+        code, out = self.run_insert()
+        self.assertEqual(code, 0)
+        self.assertIn("Katalog disisipkan: %s (2 Skill)" % self.target, out)
+
+        text = self.read(self.target)
+        lines = text.split("\n")
+        start = lines.index(catalog_insert.START_MARKER)
+        end = lines.index(catalog_insert.END_MARKER)
+        self.assertEqual(lines[:start + 1], [
+            "# Proyek", "", "Teks atas.", catalog_insert.START_MARKER,
+        ])
+        self.assertEqual(lines[end:], [
+            catalog_insert.END_MARKER, "## Bagian lain", "", "Teks bawah.", "",
+        ])
+        block = lines[start + 1:end]
+        self.assertEqual(block[0], "# Katalog Skill")
+        self.assertEqual(block[2], "| Nama | Deskripsi | Status | Klaim Sumber |")
+        self.assertEqual(block[3], "|---|---|---|---|")
+        self.assertEqual(
+            block[4], "| baca-pdf | Mengekstrak teks dan tabel dari PDF. | - | 0 |"
+        )
+        self.assertEqual(
+            block[5], "| kompres-pdf | Mengompres PDF ke ukuran kecil. | - | 0 |"
+        )
+        self.assertEqual(text.count(catalog_insert.START_MARKER), 1)
+        self.assertEqual(text.count(catalog_insert.END_MARKER), 1)
+
+        # pustaka Skill tidak berubah
+        self.assertEqual(sorted(os.listdir(self.library)), listing_before)
+        self.assertEqual(self.read(skill_md), skill_before)
+
+    def test_replaces_existing_block(self):
+        self.write_skill("baca-pdf", "Versi satu.")
+        before = self.target_with_markers()
+        self.write_target(before)
+        self.assertEqual(self.run_insert()[0], 0)
+
+        self.write_skill("baca-pdf", "Versi dua.")
+        self.write_skill("skill-baru", "Skill tambahan.")
+        code, out = self.run_insert()
+        self.assertEqual(code, 0)
+        self.assertIn("Katalog diganti: %s (2 Skill)" % self.target, out)
+
+        text = self.read(self.target)
+        self.assertNotIn("Versi satu.", text)
+        self.assertIn("| baca-pdf | Versi dua. | - | 0 |", text)
+        self.assertIn("| skill-baru | Skill tambahan. | - | 0 |", text)
+        self.assertEqual(text.count(catalog_insert.START_MARKER), 1)
+        self.assertEqual(text.count(catalog_insert.END_MARKER), 1)
+        self.assertTrue(text.startswith("# Proyek\n\nTeks atas.\n"))
+        self.assertTrue(text.endswith("## Bagian lain\n\nTeks bawah.\n"))
+
+    # --- katalog sama persis ---
+
+    def test_same_catalog_leaves_file_untouched(self):
+        self.write_skill("baca-pdf", "Mengekstrak teks dari PDF.")
+        self.write_target(self.target_with_markers())
+        self.assertEqual(self.run_insert()[0], 0)
+        first = self.read(self.target)
+        os.utime(self.target, (1000000000, 1000000000))
+
+        code, out = self.run_insert()
+        self.assertEqual(code, 0)
+        self.assertIn("Katalog sudah sama: %s" % self.target, out)
+        self.assertIn("berkas tidak diubah", out)
+        self.assertEqual(self.read(self.target), first)
+        self.assertEqual(os.stat(self.target).st_mtime, 1000000000)
+
+    # --- penanda tidak sah ---
+
+    def test_marker_problems_leave_file_unchanged(self):
+        self.write_skill("baca-pdf", "Mengekstrak teks dari PDF.")
+
+        cases = [
+            (
+                "# Proyek\n\nTanpa penanda.\n",
+                "penanda mulai tidak ditemukan",
+            ),
+            (
+                "# Proyek\n%s\nIsi lama.\n" % catalog_insert.START_MARKER,
+                "penanda selesai tidak ditemukan",
+            ),
+            (
+                "# Proyek\n%s\n%s\n" % (
+                    catalog_insert.END_MARKER, catalog_insert.START_MARKER,
+                ),
+                "penanda selesai muncul sebelum penanda mulai",
+            ),
+            (
+                "# Proyek\n%s\n%s\n%s\n" % (
+                    catalog_insert.START_MARKER, catalog_insert.END_MARKER,
+                    catalog_insert.START_MARKER,
+                ),
+                "penanda mulai lebih dari satu",
+            ),
+        ]
+        for text, message in cases:
+            self.write_target(text)
+            code, err = self.run_insert_err()
+            self.assertEqual(code, 2, message)
+            self.assertIn(message, err)
+            self.assertEqual(self.read(self.target), text)
+
+    # --- berkas tujuan dan pustaka salah ---
+
+    def test_rejects_bad_library_and_target(self):
+        missing = os.path.join(self.root, "tidak-ada")
+        err = io.StringIO()
+        with redirect_stdout(io.StringIO()), redirect_stderr(err):
+            code = catalog_insert.main([missing, "--file", self.target])
+        self.assertEqual(code, 2)
+        self.assertIn("bukan direktori", err.getvalue())
+
+        missing_target = os.path.join(self.root, "tidak-ada.md")
+        err = io.StringIO()
+        with redirect_stdout(io.StringIO()), redirect_stderr(err):
+            code = catalog_insert.main([self.library, "--file", missing_target])
+        self.assertEqual(code, 2)
+        self.assertIn("tidak ditemukan", err.getvalue())
+
+        directory_target = os.path.join(self.root, "folder")
+        os.makedirs(directory_target)
+        err = io.StringIO()
+        with redirect_stdout(io.StringIO()), redirect_stderr(err):
+            code = catalog_insert.main([self.library, "--file", directory_target])
+        self.assertEqual(code, 2)
+        self.assertIn("berupa direktori", err.getvalue())
 
 
 if __name__ == "__main__":
