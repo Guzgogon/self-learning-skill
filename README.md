@@ -25,11 +25,12 @@ self-learning/
 │   ├── scaffold_skill.py       # buat kerangka Skill baru yang sudah valid
 │   ├── validate_skill.py       # validator struktur (exit code 1 bila ERROR)
 │   ├── run_evals.py            # jalankan check mesin dari evals/evals.json
+│   ├── distill.py              # saring catatan sesi / daftar perintah jadi draf SKILL.md
 │   ├── ledger.py               # riwayat belajar + audit
 │   └── memory.py               # fakta jangka panjang: simpan, cari, ekspor
 └── evals/
     ├── evals.json              # evaluasi untuk Skill ini sendiri
-    └── tests/test_scripts.py   # unit test untuk kelima skrip
+    └── tests/test_scripts.py   # unit test untuk keenam skrip
 
 .github/workflows/test.yml      # jalankan validator + unit test di CI
 ```
@@ -80,6 +81,7 @@ Kalau agent Anda bukan Claude Code tapi memakai format Agent Skills (API `contai
 | Situasi | Perintah |
 |---|---|
 | Mulai belajar kemampuan baru | `python scripts/scaffold_skill.py <nama> --description "..."` |
+| Saring catatan sesi jadi draf Skill | `python scripts/distill.py catatan.md --name <nama> --description "..."` |
 | Sebelum Skill dipakai serius | `python scripts/validate_skill.py <dir-skill>` |
 | Jalankan check mesin eval | `python scripts/run_evals.py <dir-skill>` |
 | Lihat kasus eval yang belum teruji | `python scripts/run_evals.py --selection` |

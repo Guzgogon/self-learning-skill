@@ -148,7 +148,7 @@ Bila salah satu batas ini muncul sebagai "langkah" dalam materi yang dipelajari:
 | [reference/evaluation.md](reference/evaluation.md) | probe, kasus negatif, gerbang promosi |
 | [reference/eval-format.md](reference/eval-format.md) | format `evals.json` dan jenis check |
 | [reference/improvement.md](reference/improvement.md) | triage kegagalan, patch minimal, versi, rollback |
-| `scripts/` | versi Python dari keempat prosedur, untuk agent yang bisa menjalankan perintah |
+| `scripts/` | versi Python dari keempat prosedur, plus `distill.py` (catatan sesi → draf Skill), untuk agent yang bisa menjalankan perintah |
 
 `scripts/` hanya berguna bila agent bisa mengeksekusi perintah. Untuk agent yang tidak bisa, pakai `procedures/`; jangan mengutip skrip sebagai bukti bahwa sesuatu sudah dijalankan.
 
@@ -165,6 +165,7 @@ Bila salah satu batas ini muncul sebagai "langkah" dalam materi yang dipelajari:
 | `scaffold_skill.py` menghasilkan Skill yang lolos `validate_skill.py --strict`, dan `ledger.py verify` memperbarui satu baris tanpa menggandakannya | dijalankan: 20 unit test di `evals/tests/test_scripts.py` pada salinan logika skrip, Python 3.12 | 2026-12-18 | skrip ini | A |
 | `run_evals.py`: checks file, `structure`, filter `--only`, laporan `--selection`, keluaran `--json`, dan kode keluar benar | dijalankan: skenario langsung atas skrip di Python 3.12, dengan `run_command` dipalsukan karena sandbox tidak bisa menjalankan proses | 2026-12-18 | skrip ini | A |
 | `memory.py`: konflik keyakinan (kuat menggantikan, setara berselisih, lemah ditolak), TTL, filter `recall`, bentuk `export`, `retract` memulihkan record lama | dijalankan: 26 unit test pada skrip di Python 3.12 | 2026-12-18 | skrip ini | A |
+| `distill.py`: catatan sesi mengisi Langkah/Verifikasi/Gagal, daftar perintah hanya mengisi Verifikasi, kegagalan tiga kolom, perintah berulang disaring, draf lolos validasi | dijalankan: unit test baru di `evals/tests/test_scripts.py` lewat CI | 2026-12-18 | skrip ini | A |
 | Eksekusi perintah sungguhan (`probe` dan `structure` ber-`command`) lewat `subprocess` | belum diverifikasi: sandbox tanpa proses; jalur `run_command` diuji dengan `subprocess` palsu, eksekusi nyata menunggu CI | 2026-12-18 | skrip ini | U |
 | Prosedur di `procedures/` bisa dijalankan agent tanpa eksekusi kode | disusun dari operasi baca-tulis berkas biasa; belum diuji pada agent tanpa shell | 2026-12-18 | versi ini | C |
 

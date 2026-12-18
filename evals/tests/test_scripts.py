@@ -32,6 +32,7 @@ scaffold_skill = load_script("scaffold_skill")
 ledger = load_script("ledger")
 run_evals = load_script("run_evals")
 memory = load_script("memory")
+distill = load_script("distill")
 
 
 def run_quiet(func, *args):
@@ -890,6 +891,150 @@ class MemoryTests(unittest.TestCase):
     def test_slugify(self):
         self.assertEqual(memory.slugify("Env: Python Toolchain!"), "env:-python-toolchain")
         self.assertEqual(memory.slugify(""), "")
+
+
+class DistillTests(unittest.TestCase):
+    DESCRIPTION = "Mengekspor data lewat API. Gunakan saat menangani ekspor."
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = self.tmp.name
+        self.notes = os.path.join(self.root, "catatan.md")
+
+    def write_notes(self, text):
+        with open(self.notes, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        return self.notes
+
+    def run_distill(self, *extra, name="Ekspor Data"):
+        argv = [self.notes, "--name", name, "--description", self.DESCRIPTION, "--dir", self.root]
+        return run_quiet(distill.main, *(argv + list(extra)))
+
+    def skill_path(self, name="ekspor-data"):
+        return os.path.join(self.root, name, "SKILL.md")
+
+    def read_skill(self, name="ekspor-data"):
+        with open(self.skill_path(name), encoding="utf-8") as fh:
+            return fh.read()
+
+    def test_session_notes_fill_three_sections(self):
+        self.write_notes(
+            "# Sesi 2026-12-18\n"
+            "langkah: 1. Pasang paket\n"
+            "langkah: Jalankan perintah ekspor\n"
+            "perintah: python -m pytest -q\n"
+            "perintah: curl -s https://example.test/health\n"
+            "perintah: python -m pytest -q\n"
+            'gagal: "404 di /export" | endpoint salah | pakai /exports\n'
+            "catatan bebas yang tidak berpenanda\n"
+        )
+        code, out = self.run_distill()
+        self.assertEqual(code, 0)
+        self.assertIn("[OK]", out)
+
+        text = self.read_skill()
+        self.assertIn("# Ekspor Data", text)
+        self.assertIn("1. Pasang paket\n2. Jalankan perintah ekspor\n", text)
+        self.assertNotIn("1. 1. Pasang paket", text)
+        self.assertEqual(text.count("python -m pytest -q"), 1, "perintah berulang disaring")
+        self.assertIn("curl -s https://example.test/health", text)
+        self.assertIn("| Gejala | Penyebab | Tindakan |", text)
+        self.assertIn('| "404 di /export" | endpoint salah | pakai /exports |', text)
+        self.assertIn("<Apa yang dilakukan skill ini", text, "bagian riset tidak diisi karangan")
+        self.assertIn("Status: draft", text)
+        self.assertTrue(os.path.isfile(os.path.join(self.root, "ekspor-data", "evals", "evals.json")))
+
+        _, meta, errors, warnings = validate_skill.validate(os.path.join(self.root, "ekspor-data"))
+        self.assertEqual(errors, [])
+        self.assertEqual(warnings, [])
+        self.assertEqual(meta["name"], "ekspor-data")
+
+    def test_command_list_fills_verification_only(self):
+        self.write_notes(
+            "# daftar perintah yang berhasil\n"
+            "curl -s https://example.test/health\n"
+            "python -m pytest -q\n"
+            "\n"
+            "curl -s https://example.test/health\n"
+        )
+        code, out = self.run_distill()
+        self.assertEqual(code, 0)
+        self.assertIn("masih berisi placeholder: Langkah", out)
+        text = self.read_skill()
+        self.assertIn("```\ncurl -s https://example.test/health\npython -m pytest -q\n```", text)
+        self.assertEqual(text.count("curl -s https://example.test/health"), 1)
+        self.assertIn("<Langkah pertama.", text)
+        self.assertIn("| <pesan error> | <penyebab> | <perbaikan> |", text)
+
+    def test_parse_notes_reports_markers(self):
+        parsed, problems = distill.parse_notes(
+            "- Langkah: Bullet langkah\n"
+            "PERINTAH: jalankan ini\n"
+            "gagal: hanya gejala\n"
+        )
+        self.assertEqual(problems, [])
+        self.assertEqual(parsed["mode"], "catatan")
+        self.assertEqual(parsed["steps"], ["Bullet langkah"])
+        self.assertEqual(parsed["commands"], ["jalankan ini"])
+        self.assertEqual(parsed["failures"], [("hanya gejala", "-", "-")])
+
+    def test_parse_notes_rejects_empty_marker_and_extra_columns(self):
+        _, problems = distill.parse_notes("langkah:\n")
+        self.assertTrue(any("tanpa isi" in p for p in problems))
+        _, problems = distill.parse_notes("gagal: a | b | c | d\n")
+        self.assertTrue(any("paling banyak tiga kolom" in p for p in problems))
+        _, problems = distill.parse_notes("gagal:  | b | c\n")
+        self.assertTrue(any("tanpa gejala" in p for p in problems))
+
+    def test_bad_notes_exit_two_and_create_nothing(self):
+        self.write_notes("langkah:\n")
+        code, _ = self.run_distill()
+        self.assertEqual(code, 2)
+        self.assertFalse(os.path.exists(os.path.join(self.root, "ekspor-data")))
+
+        self.write_notes("# hanya komentar\n\n")
+        code, _ = self.run_distill()
+        self.assertEqual(code, 2)
+
+        os.remove(self.notes)
+        code, _ = self.run_distill()
+        self.assertEqual(code, 2)
+
+    def test_dry_run_writes_nothing_and_prints_draft(self):
+        self.write_notes("langkah: Pasang paket\nperintah: python -m pytest -q\n")
+        code, out = self.run_distill("--dry-run")
+        self.assertEqual(code, 0)
+        self.assertIn("belum ditulis", out)
+        self.assertIn("1. Pasang paket", out)
+        self.assertIn("python -m pytest -q", out)
+        self.assertFalse(os.path.exists(os.path.join(self.root, "ekspor-data")))
+
+    def test_refuses_overwrite_without_force(self):
+        self.write_notes("langkah: Pasang paket\n")
+        code, _ = self.run_distill()
+        self.assertEqual(code, 0)
+        first = self.read_skill()
+        code, _ = self.run_distill()
+        self.assertEqual(code, 2)
+        self.assertEqual(self.read_skill(), first)
+
+        self.write_notes("langkah: Langkah baru\n")
+        code, _ = self.run_distill("--force")
+        self.assertEqual(code, 0)
+        self.assertIn("1. Langkah baru", self.read_skill())
+
+    def test_rejects_bad_skill_name_like_scaffold(self):
+        self.write_notes("langkah: Pasang paket\n")
+        code, _ = self.run_distill(name="claude-helper")
+        self.assertEqual(code, 2)
+        self.assertFalse(os.path.exists(os.path.join(self.root, "claude-helper")))
+
+    def test_failure_row_keeps_three_columns(self):
+        self.write_notes("gagal: error 403 | token kedaluwarsa | muat ulang token\n")
+        code, _ = self.run_distill()
+        self.assertEqual(code, 0)
+        self.assertIn("| error 403 | token kedaluwarsa | muat ulang token |", self.read_skill())
 
 
 if __name__ == "__main__":
