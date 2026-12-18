@@ -49,6 +49,7 @@ library_pack = load_script("library_pack")
 library_unpack = load_script("library_unpack")
 library_diff = load_script("library_diff")
 link_check = load_script("link_check")
+library_slice = load_script("library_slice")
 
 
 def run_quiet(func, *args):
@@ -3441,6 +3442,178 @@ class LinkCheckTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn("Skill: 1 |", out)
         self.assertNotIn("tanpa-skill-md", out)
+
+
+class LibrarySliceTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = self.tmp.name
+        self.library = os.path.join(self.root, "skills")
+        os.makedirs(self.library)
+        self.out = os.path.join(self.root, "sebagian.zip")
+        self.write_skill(
+            "baca-pdf",
+            "Mengekstrak teks dan tabel dari PDF.",
+            reference={"kuirk.md": "kuirk pdf\n"},
+            evals="[]\n",
+        )
+        self.write_skill("olah-pdf", "Menggabungkan halaman PDF.")
+        self.write_skill("kompres-gambar", "Mengompres gambar PNG.")
+
+    def write_skill(self, name, description, reference=None, evals=None):
+        skill_dir = os.path.join(self.library, name)
+        os.makedirs(skill_dir, exist_ok=True)
+        with open(os.path.join(skill_dir, "SKILL.md"), "w", encoding="utf-8") as fh:
+            fh.write(
+                "---\nname: %s\ndescription: %s\n---\n\n# %s\n" % (
+                    name, description, name.title(),
+                )
+            )
+        for rel, content in (reference or {}).items():
+            path = os.path.join(skill_dir, "reference", rel)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write(content)
+        if evals is not None:
+            os.makedirs(os.path.join(skill_dir, "evals"), exist_ok=True)
+            with open(
+                os.path.join(skill_dir, "evals", "evals.json"), "w", encoding="utf-8"
+            ) as fh:
+                fh.write(evals)
+        return skill_dir
+
+    def run_slice(self, *extra):
+        return run_quiet(
+            library_slice.main, [self.library, "--out", self.out] + list(extra)
+        )
+
+    def run_slice_err(self, *extra):
+        err = io.StringIO()
+        with redirect_stdout(io.StringIO()), redirect_stderr(err):
+            code = library_slice.main([self.library, "--out", self.out] + list(extra))
+        return code, err.getvalue()
+
+    def manifest(self):
+        with zipfile.ZipFile(self.out) as archive:
+            return json.loads(archive.read("manifest.json").decode("utf-8"))
+
+    def names(self):
+        with zipfile.ZipFile(self.out) as archive:
+            return sorted(archive.namelist())
+
+    # --- pemilihan dan arsip ---
+
+    def test_slice_by_names_packs_only_selected(self):
+        with open(os.path.join(self.library, "baca-pdf", "SKILL.md"), encoding="utf-8") as fh:
+            before = fh.read()
+        listing_before = sorted(os.listdir(self.library))
+
+        code, out = self.run_slice("--name", "baca-pdf")
+        self.assertEqual(code, 0)
+        self.assertIn("terpilih: 1 Skill", out)
+        self.assertNotIn("tidak ditemukan", out)
+        self.assertIn("Skill: 1 | berkas: 3 | manifest: manifest.json", out)
+        self.assertEqual(
+            self.names(),
+            [
+                "baca-pdf/SKILL.md",
+                "baca-pdf/evals/evals.json",
+                "baca-pdf/reference/kuirk.md",
+                "manifest.json",
+            ],
+        )
+        manifest = self.manifest()
+        self.assertEqual(
+            manifest["skills"],
+            [{
+                "name": "baca-pdf",
+                "description": "Mengekstrak teks dan tabel dari PDF.",
+                "files": 3,
+            }],
+        )
+
+        # pustaka asal tidak berubah
+        self.assertEqual(sorted(os.listdir(self.library)), listing_before)
+        with open(os.path.join(self.library, "baca-pdf", "SKILL.md"), encoding="utf-8") as fh:
+            self.assertEqual(fh.read(), before)
+
+        # arsip hasil irisan bisa dibuka library_unpack dan hanya berisi Skill terpilih
+        target = os.path.join(self.root, "restored")
+        code, _ = run_quiet(library_unpack.main, [self.out, target])
+        self.assertEqual(code, 0)
+        self.assertTrue(os.path.isfile(os.path.join(target, "baca-pdf", "SKILL.md")))
+        self.assertFalse(os.path.exists(os.path.join(target, "olah-pdf")))
+        self.assertFalse(os.path.exists(os.path.join(target, "kompres-gambar")))
+
+    def test_slice_by_pattern_is_case_insensitive(self):
+        code, out = self.run_slice("--pattern", "*PDF")
+        self.assertEqual(code, 0)
+        self.assertIn("terpilih: 2 Skill", out)
+        skills = self.manifest()["skills"]
+        self.assertEqual(sorted(item["name"] for item in skills), ["baca-pdf", "olah-pdf"])
+        names = self.names()
+        self.assertIn("olah-pdf/SKILL.md", names)
+        self.assertFalse(any(name.startswith("kompres-gambar/") for name in names))
+
+        code, out = run_quiet(
+            library_slice.main,
+            [self.library, "--out", self.out, "--name", "baca-pdf", "--pattern", "baca*", "--force"],
+        )
+        self.assertEqual(code, 0)
+        self.assertEqual(len(self.manifest()["skills"]), 1, "pilihan ganda tidak menggandakan Skill")
+
+    def test_missing_name_is_reported_without_failing_the_archive(self):
+        code, out = self.run_slice(
+            "--name", "baca-pdf", "--name", "tidak-ada", "--name", "tidak-ada"
+        )
+        self.assertEqual(code, 0)
+        self.assertEqual(out.count("tidak ditemukan: tidak-ada"), 1)
+        self.assertIn("terpilih: 1 Skill", out)
+        self.assertEqual(
+            [item["name"] for item in self.manifest()["skills"]], ["baca-pdf"]
+        )
+
+    def test_no_match_creates_no_archive(self):
+        code, out = self.run_slice("--name", "tidak-ada")
+        self.assertEqual(code, 0)
+        self.assertIn("tidak ditemukan: tidak-ada", out)
+        self.assertIn("tidak ada Skill yang cocok; arsip tidak dibuat", out)
+        self.assertFalse(os.path.exists(self.out))
+
+    # --- penolakan ---
+
+    def test_requires_selection_valid_library_and_force(self):
+        code, err = self.run_slice_err()
+        self.assertEqual(code, 2)
+        self.assertIn("tidak ada Skill yang dipilih", err)
+
+        err = io.StringIO()
+        with redirect_stdout(io.StringIO()), redirect_stderr(err):
+            code = library_slice.main(
+                [os.path.join(self.root, "tidak-ada"), "--out", self.out, "--name", "x"]
+            )
+        self.assertEqual(code, 2)
+        self.assertIn("bukan direktori", err.getvalue())
+
+        self.assertEqual(self.run_slice("--name", "baca-pdf")[0], 0)
+        with open(self.out, "rb") as fh:
+            before = fh.read()
+        err = io.StringIO()
+        with redirect_stdout(io.StringIO()), redirect_stderr(err):
+            code = library_slice.main(
+                [self.library, "--out", self.out, "--name", "olah-pdf"]
+            )
+        self.assertEqual(code, 2)
+        self.assertIn("arsip sudah ada", err.getvalue())
+        with open(self.out, "rb") as fh:
+            self.assertEqual(fh.read(), before)
+
+        code, _ = self.run_slice("--name", "olah-pdf", "--force")
+        self.assertEqual(code, 0)
+        self.assertEqual(
+            [item["name"] for item in self.manifest()["skills"]], ["olah-pdf"]
+        )
 
 
 if __name__ == "__main__":

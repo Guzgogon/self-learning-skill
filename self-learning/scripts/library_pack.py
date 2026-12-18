@@ -86,23 +86,19 @@ def read_text(path):
 # -------------------------------------------------------------------- perintah
 
 
-def cmd_pack(args):
-    library = args.library
-    if not os.path.isdir(library):
-        print("ERROR bukan direktori: %s" % library, file=sys.stderr)
-        return 2
-    out = args.out
+def pack_entries(library, out, entries, force=False):
+    """Kemas daftar direktori Skill terpilih ke arsip zip; kembalikan kode keluar."""
     if os.path.isdir(out):
         print("ERROR arsip tidak boleh berupa direktori: %s" % out, file=sys.stderr)
         return 2
-    if os.path.exists(out) and not args.force:
+    if os.path.exists(out) and not force:
         print(
             "ERROR arsip sudah ada: %s. Pakai --force untuk menimpa." % out,
             file=sys.stderr,
         )
         return 2
 
-    entries = skill_entries(library)
+    entries = list(entries)
     print("== Kemas pustaka %s" % library)
     if not entries:
         print("   tidak ada direktori berisi SKILL.md di sini")
@@ -148,6 +144,14 @@ def cmd_pack(args):
         % (len(entries), total_files)
     )
     return 0
+
+
+def cmd_pack(args):
+    library = args.library
+    if not os.path.isdir(library):
+        print("ERROR bukan direktori: %s" % library, file=sys.stderr)
+        return 2
+    return pack_entries(library, args.out, skill_entries(library), args.force)
 
 
 def build_parser():
