@@ -1,0 +1,4 @@
+# Catatan belajar runtime, bukan bagian dari Skill
+.learning/
+__pycache__/
+*.tmp

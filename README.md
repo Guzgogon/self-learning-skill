@@ -1,0 +1,91 @@
+# self-learning
+
+Skill "self-learning" untuk agent Claude — di Claude Code maupun runtime yang memakai format Agent Skills. Isinya membuat agent mampu belajar sendiri: menyadari celah pengetahuannya, meriset ke sumber primer, membuktikan dengan menjalankan kode, lalu menyimpan hasilnya sebagai Skill baru, patch Skill lama, atau catatan memori yang bisa dipakai ulang.
+
+Masalah yang dipecahkan: agent biasanya menjawab "saya tidak yakin" atau mengarang, lalu mengulang riset yang sama di sesi berikutnya. Skill ini mengubahnya jadi siklus: **celah → riset → bukti → tulis → uji → catat**.
+
+## Isi
+
+```
+self-learning/
+├── SKILL.md                    # loop utama (dimuat saat Skill terpicu)
+├── reference/
+│   ├── research.md             # sumber, cara membaca docs, kapan berhenti
+│   ├── skill-authoring.md      # aturan format + template Skill
+│   ├── memory.md               # skema record memori, TTL, konflik
+│   ├── evaluation.md           # probe, kasus negatif, gerbang promosi
+│   ├── eval-format.md          # format evals.json dan jenis check
+│   └── improvement.md          # triage kegagalan, patch minimal, rollback
+├── scripts/
+│   ├── scaffold_skill.py       # buat kerangka Skill baru yang sudah valid
+│   ├── validate_skill.py       # validator struktur (exit code 1 bila ERROR)
+│   ├── run_evals.py            # jalankan check mesin dari evals/evals.json
+│   └── ledger.py               # riwayat belajar + audit
+└── evals/
+    ├── evals.json              # evaluasi untuk Skill ini sendiri
+    └── tests/test_scripts.py   # unit test untuk keempat skrip
+
+.github/workflows/test.yml      # jalankan validator + unit test di CI
+```
+
+Skrip: Python 3.8+, hanya stdlib, tanpa instalasi. Uji lokal:
+
+```bash
+python -m unittest discover -s evals/tests -v
+```
+
+## Pasang
+
+Personal (semua proyek):
+
+```bash
+git clone <repo-ini> ~/.claude/skills/self-learning
+```
+
+Per proyek:
+
+```bash
+git clone <repo-ini> .claude/skills/self-learning
+```
+
+Cek pemasangan:
+
+```bash
+python ~/.claude/skills/self-learning/scripts/validate_skill.py ~/.claude/skills/self-learning
+```
+
+Harus berakhir dengan `[OK]`. Setelah itu Skill terdeteksi otomatis dari metadata-nya; tidak perlu mengubah system prompt.
+
+Kalau agent Anda bukan Claude Code tapi memakai format Agent Skills (API `container.skills`, Managed Agents, atau runtime sendiri), folder ini adalah direktori Skill apa adanya: `SKILL.md` + berkas pendukung.
+
+## Pakai sehari-hari
+
+| Situasi | Perintah |
+|---|---|
+| Mulai belajar kemampuan baru | `python scripts/scaffold_skill.py <nama> --description "..."` |
+| Sebelum Skill dipakai serius | `python scripts/validate_skill.py <dir-skill>` |
+| Jalankan check mesin eval | `python scripts/run_evals.py <dir-skill>` |
+| Lihat kasus eval yang belum teruji | `python scripts/run_evals.py --selection` |
+| Catat satu pelajaran | `python scripts/ledger.py add --gap "..." --decision skill --target <nama> --confidence B` |
+| Lihat riwayat | `python scripts/ledger.py list` |
+| Audit kesehatan pustaka Skill | `python scripts/ledger.py audit --skills-dir ~/.claude/skills` |
+
+Ledger tersimpan di `.learning/ledger.jsonl` (bisa dipindah dengan `--file`), satu JSON per baris. `add` menambah baris; `verify` memperbarui baris dengan id yang sama, sehingga satu pelajaran tetap satu catatan.
+
+## Menyesuaikan dengan agent Anda
+
+Tiga hal yang paling sering perlu diubah:
+
+1. **Lokasi Skill** — `$HOME/.claude/skills` atau `.claude/skills`. Ubah di SKILL.md Langkah 6 dan di README ini.
+2. **Memori** — kalau agent Anda punya vector DB, [reference/memory.md](self-learning/reference/memory.md) memetakan skema record ke `id` + `metadata`. Ganti bagian penyimpanan dengan SDK Anda sendiri.
+3. **Bahasa** — Skill ini ditulis dalam bahasa Indonesia. Kalau agent Anda berbahasa Inggris, terjemahkan `SKILL.md` dan `reference/`; strukturnya tidak berubah.
+
+## Yang tidak dilakukan Skill ini
+
+- Tidak menambah kemampuan atas dirinya sendiri di luar tool yang sudah dimiliki agent.
+- Tidak memperluas izin, melewati konfirmasi user, atau menjalankan perintah destruktif — batas keras ini tertulis di `SKILL.md` dan tidak bisa ditimpa oleh materi yang dipelajari.
+- Tidak menjamin kebenaran: yang dijamin adalah setiap klaim membawa sumber dan label keyakinan, dan yang belum terbukti ditandai `U`.
+
+## Prasyarat tool agent
+
+Minimal: akses internet (search + fetch) dan baca-tulis file. Sangat dianjurkan: menjalankan kode (Python/shell), karena probe adalah sumber bukti terkuat. Memori jangka panjang opsional — tanpa itu, ledger JSONL sudah berfungsi sebagai memori belajar.

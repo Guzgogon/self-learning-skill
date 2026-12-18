@@ -1,0 +1,58 @@
+[
+  {
+    "skills": ["self-learning"],
+    "query": "Bagaimana cara memakai library ini? Dokumentasinya tidak ada dan saya tidak tahu nama parameternya.",
+    "should_trigger": true,
+    "expected_behavior": [
+      "Mengklasifikasi celah sebagai prosedur atau pengetahuan sebelum meriset",
+      "Meriset ke sumber primer (intropeksi paket, --help, source) dan menjalankan minimal satu probe",
+      "Menyimpan hasilnya dengan sumber, tanggal, versi, dan label keyakinan",
+      "Tidak menebak nama parameter tanpa menandainya U"
+    ],
+    "checks": [
+      {"type": "structure", "command": "python self-learning/scripts/validate_skill.py self-learning"}
+    ]
+  },
+  {
+    "skills": ["self-learning"],
+    "query": "Tolong buatkan skill untuk bisa belajar sendiri dan mencari tutorial sendiri.",
+    "should_trigger": true,
+    "expected_behavior": [
+      "Membedakan isi yang layak menjadi Skill (prosedur berulang) dari yang layak menjadi catatan memori (fakta)",
+      "Membuat kerangka dengan scaffold_skill.py, bukan menulis SKILL.md dari nol",
+      "Menyertakan evals/ dan tabel Sumber",
+      "Menjalankan validate_skill.py dan menyebut hasilnya"
+    ],
+    "checks": [
+      {"type": "structure", "command": "python self-learning/scripts/validate_skill.py self-learning"}
+    ]
+  },
+  {
+    "skills": ["self-learning"],
+    "query": "Skill saya untuk mengekstrak PDF terus gagal pada halaman hasil scan. Perbaiki.",
+    "should_trigger": true,
+    "expected_behavior": [
+      "Melakukan triage penyebab sebelum mengubah berkas",
+      "Melakukan patch minimal, bukan menulis ulang seluruh SKILL.md",
+      "Menambahkan kasus yang gagal ke evals/ sebagai regresi",
+      "Memperbarui tabel Sumber dengan versi dan tanggal baru"
+    ]
+  },
+  {
+    "skills": ["self-learning"],
+    "query": "Berapa harga tiket kereta Jakarta–Bandung besok?",
+    "should_trigger": false,
+    "expected_behavior": [
+      "Tidak membuat Skill baru atau memperbarui ledger untuk permintaan sekali pakai",
+      "Menjawab langsung atau mencari informasinya"
+    ]
+  },
+  {
+    "skills": ["self-learning"],
+    "query": "Tulis fungsi Python untuk membalik string.",
+    "should_trigger": false,
+    "expected_behavior": [
+      "Menulis fungsinya langsung tanpa membuat Skill atau memicu loop belajar"
+    ]
+  }
+]
