@@ -11,9 +11,9 @@ tidak punya usulan dibiarkan dan dilaporkan. Hanya jalur tautannya yang diganti;
 teks tautan, baris lain, dan berkas Skill lain tidak disentuh.
 
 Dengan --check, rencana perubahan hanya dilaporkan dan tidak ada berkas yang
-ditulis. Keluar dengan kode 1 bila ada tautan yang diganti (atau, dengan --check,
-akan diganti) atau dibiarkan, 0 bila tidak ada, 2 bila direktori tidak valid.
-Hanya stdlib; Python 3.8+.
+ditulis. Keluar dengan kode 1 bila masih ada tautan yang dibiarkan — atau,
+dengan --check, bila ada tautan yang akan diganti atau dibiarkan; 0 bila tidak
+ada, 2 bila direktori tidak valid. Hanya stdlib; Python 3.8+.
 """
 
 import argparse
@@ -180,7 +180,9 @@ def cmd_fix(args):
     )
     if args.check and replaced_total:
         print("   --check: tidak ada berkas yang ditulis")
-    return 1 if (replaced_total or left_total) else 0
+    if args.check:
+        return 1 if (replaced_total or left_total) else 0
+    return 1 if left_total else 0
 
 
 def build_parser():
