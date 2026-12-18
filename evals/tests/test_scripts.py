@@ -51,6 +51,7 @@ library_diff = load_script("library_diff")
 link_check = load_script("link_check")
 library_slice = load_script("library_slice")
 library_catalog = load_script("library_catalog")
+release_notes = load_script("release_notes")
 
 
 def run_quiet(func, *args):
@@ -3749,6 +3750,153 @@ class LibraryCatalogTests(unittest.TestCase):
         code, _, err_text = self.run_catalog_err("--out", folder)
         self.assertEqual(code, 1)
         self.assertIn("gagal menulis", err_text)
+
+
+class ReleaseNotesTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = self.tmp.name
+        self.left = os.path.join(self.root, "lama")
+        self.right = os.path.join(self.root, "baru")
+        os.makedirs(self.left)
+        os.makedirs(self.right)
+
+    def write_skill(self, library, name, description, reference=None):
+        skill_dir = os.path.join(library, name)
+        os.makedirs(skill_dir, exist_ok=True)
+        with open(os.path.join(skill_dir, "SKILL.md"), "w", encoding="utf-8") as fh:
+            fh.write(
+                "---\nname: %s\ndescription: %s\n---\n\n# %s\n" % (
+                    name, description, name.title(),
+                )
+            )
+        for rel, content in (reference or {}).items():
+            path = os.path.join(skill_dir, "reference", rel)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write(content)
+        return skill_dir
+
+    def pack(self, library, archive):
+        code, _ = run_quiet(library_pack.main, [library, "--out", archive])
+        self.assertEqual(code, 0)
+        return archive
+
+    def run_notes(self, left, right, *extra):
+        return run_quiet(release_notes.main, [left, right] + list(extra))
+
+    def run_notes_err(self, left, right, *extra):
+        err = io.StringIO()
+        with redirect_stdout(io.StringIO()), redirect_stderr(err):
+            code = release_notes.main([left, right] + list(extra))
+        return code, err.getvalue()
+
+    def read(self, path):
+        with open(path, encoding="utf-8") as fh:
+            return fh.read()
+
+    def build_diff_pair(self):
+        self.write_skill(self.left, "skill-lama", "Lama.")
+        self.write_skill(
+            self.left, "skill-ubah", "Versi satu.",
+            reference={"lama.md": "isi lama\n", "sama.md": "sama\n"},
+        )
+        archive = self.pack(self.left, os.path.join(self.root, "kiri.zip"))
+        self.write_skill(self.right, "skill-baru", "Baru.")
+        self.write_skill(
+            self.right, "skill-ubah", "Versi dua.",
+            reference={"sama.md": "sama\n", "baru.md": "isi baru\n"},
+        )
+        return archive
+
+    # --- isi catatan rilis ---
+
+    def test_notes_group_changes_per_skill(self):
+        archive = self.build_diff_pair()
+        code, out = self.run_notes(archive, self.right)
+        self.assertEqual(code, 0)
+        self.assertIn("# Catatan Rilis", out)
+        self.assertIn("Perbandingan: %s -> %s" % (archive, self.right), out)
+        self.assertIn("## Skill baru", out)
+        self.assertIn("- `skill-baru` — Baru.", out)
+        self.assertIn("## Skill dihapus", out)
+        self.assertIn("- `skill-lama`", out)
+        self.assertIn("## Deskripsi berubah", out)
+        self.assertIn("### `skill-ubah`", out)
+        self.assertIn("- Sebelum: Versi satu.", out)
+        self.assertIn("- Sesudah: Versi dua.", out)
+        self.assertIn("## Berkas berubah", out)
+        self.assertIn("- ditambah: `reference/baru.md`", out)
+        self.assertIn("- dihapus: `reference/lama.md`", out)
+        self.assertIn("- berubah: `SKILL.md`", out)
+        self.assertNotIn("sama.md", out)
+        self.assertTrue(
+            out.index("## Skill baru")
+            < out.index("## Skill dihapus")
+            < out.index("## Deskripsi berubah")
+            < out.index("## Berkas berubah")
+        )
+
+    def test_two_archives_and_no_differences(self):
+        self.write_skill(self.left, "contoh", "Satu.")
+        first = self.pack(self.left, os.path.join(self.root, "satu.zip"))
+        self.write_skill(self.right, "contoh", "Dua.")
+        second = self.pack(self.right, os.path.join(self.root, "dua.zip"))
+
+        code, out = self.run_notes(first, second)
+        self.assertEqual(code, 0)
+        self.assertIn("### `contoh`", out)
+        self.assertIn("- Sebelum: Satu.", out)
+        self.assertIn("- Sesudah: Dua.", out)
+        self.assertIn("- berubah: `SKILL.md`", out)
+
+        code, out = self.run_notes(first, first)
+        self.assertEqual(code, 0)
+        self.assertEqual(out.count("- tidak ada"), 4)
+        self.assertNotIn("### ", out)
+
+    # --- berkas --out, hanya membaca, dan masukan salah ---
+
+    def test_out_writes_file_with_confirmation(self):
+        archive = self.build_diff_pair()
+        _, expected = self.run_notes(archive, self.right)
+        out_file = os.path.join(self.root, "rilis", "catatan.md")
+        code, messages = self.run_notes(archive, self.right, "--out", out_file)
+        self.assertEqual(code, 0)
+        self.assertIn(
+            "Catatan rilis: %s (1 Skill baru | 1 dihapus | 1 deskripsi | 1 berkas)"
+            % out_file,
+            messages,
+        )
+        self.assertEqual(self.read(out_file), expected)
+
+    def test_script_only_reads_and_rejects_bad_input(self):
+        archive = self.build_diff_pair()
+        with open(archive, "rb") as fh:
+            archive_before = fh.read()
+        listing_before = sorted(os.listdir(self.right))
+        skill_before = self.read(os.path.join(self.right, "skill-ubah", "SKILL.md"))
+
+        code, _ = self.run_notes(archive, self.right)
+        self.assertEqual(code, 0)
+        with open(archive, "rb") as fh:
+            self.assertEqual(fh.read(), archive_before)
+        self.assertEqual(sorted(os.listdir(self.right)), listing_before)
+        self.assertEqual(
+            self.read(os.path.join(self.right, "skill-ubah", "SKILL.md")), skill_before
+        )
+
+        code, err = self.run_notes_err(os.path.join(self.root, "tidak-ada"), self.right)
+        self.assertEqual(code, 2)
+        self.assertIn("tidak ditemukan", err)
+
+        not_zip = os.path.join(self.root, "catatan.txt")
+        with open(not_zip, "w", encoding="utf-8") as fh:
+            fh.write("bukan arsip\n")
+        code, err = self.run_notes_err(self.left, not_zip)
+        self.assertEqual(code, 2)
+        self.assertIn("bukan arsip zip", err)
 
 
 if __name__ == "__main__":
