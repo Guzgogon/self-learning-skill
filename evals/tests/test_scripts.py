@@ -40,6 +40,7 @@ skill_history = load_script("skill_history")
 progress = load_script("progress")
 source_audit = load_script("source_audit")
 skill_merge = load_script("skill_merge")
+selection_eval = load_script("selection_eval")
 
 
 def run_quiet(func, *args):
@@ -2111,6 +2112,167 @@ class SkillMergeTests(unittest.TestCase):
         )
         self.assertEqual(code, 2)
         self.assertFalse(os.path.exists(os.path.join(self.out, "skill-kosong")))
+
+
+class SelectionEvalTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.library = os.path.join(self.tmp.name, "skills")
+        os.makedirs(self.library)
+
+    def write_skill(self, name, description, evals=None):
+        skill_dir = os.path.join(self.library, name)
+        os.makedirs(skill_dir, exist_ok=True)
+        with open(os.path.join(skill_dir, "SKILL.md"), "w", encoding="utf-8") as fh:
+            fh.write(
+                "---\nname: %s\ndescription: %s\n---\n\n# %s\n" % (
+                    name, description, name.title(),
+                )
+            )
+        if evals is not None:
+            os.makedirs(os.path.join(skill_dir, "evals"), exist_ok=True)
+            with open(
+                os.path.join(skill_dir, "evals", "evals.json"), "w", encoding="utf-8"
+            ) as fh:
+                json.dump(evals, fh)
+        return skill_dir
+
+    def run_eval(self, *extra):
+        return run_quiet(selection_eval.main, [self.library] + list(extra))
+
+    def test_expected_skill_with_highest_score_is_reported_correct(self):
+        self.write_skill(
+            "baca-pdf",
+            "Mengekstrak teks dan tabel dari PDF. Gunakan saat menangani berkas PDF.",
+            evals=[{
+                "skills": ["baca-pdf"],
+                "query": "Tolong ekstrak teks dari PDF ini.",
+                "should_trigger": True,
+            }],
+        )
+        self.write_skill(
+            "kompres-gambar",
+            "Mengompres gambar PNG dan JPEG. Gunakan saat gambar terlalu besar.",
+        )
+        code, out = self.run_eval()
+        self.assertEqual(code, 0)
+        self.assertIn("[BENAR]", out)
+        self.assertIn("should_trigger=true -> baca-pdf (", out)
+        self.assertIn(
+            "kasus ber- should_trigger: 1 | benar: 1 | salah pilih: 0 | "
+            "ikut terpicu: 0 | tidak terpicu: 0",
+            out,
+        )
+
+    def test_other_skill_with_higher_score_is_flagged(self):
+        self.write_skill(
+            "baca-pdf",
+            "Mengolah arsip.",
+            evals=[{
+                "skills": ["baca-pdf"],
+                "query": "Tolong kompres gambar PNG ini agar kecil.",
+                "should_trigger": True,
+            }],
+        )
+        self.write_skill(
+            "kompres-gambar",
+            "Mengompres gambar PNG dan JPEG besar.",
+        )
+        code, out = self.run_eval()
+        self.assertEqual(code, 1)
+        self.assertIn("[SALAH PILIH]", out)
+        self.assertIn("kompres-gambar (0.38) lebih tinggi dari baca-pdf (0.00)", out)
+        self.assertIn("salah pilih: 1", out)
+
+    def test_negative_case_flags_any_skill_that_matches(self):
+        self.write_skill(
+            "baca-pdf",
+            "Mengekstrak teks dan tabel dari PDF.",
+            evals=[{
+                "skills": ["baca-pdf"],
+                "query": "Gabungkan dua tabel Excel ini jadi satu.",
+                "should_trigger": False,
+            }],
+        )
+        code, out = self.run_eval()
+        self.assertEqual(code, 1)
+        self.assertIn("[IKUT TERPICU]", out)
+        self.assertIn("should_trigger=false -> baca-pdf (0.11)", out)
+        self.assertIn("ikut terpicu: 1", out)
+
+    def test_negative_case_with_no_matching_keywords_is_correct(self):
+        self.write_skill(
+            "baca-pdf",
+            "Mengekstrak teks dan tabel dari PDF.",
+            evals=[{
+                "skills": ["baca-pdf"],
+                "query": "Berapa harga tiket kereta besok?",
+                "should_trigger": False,
+            }],
+        )
+        code, out = self.run_eval()
+        self.assertEqual(code, 0)
+        self.assertIn("[BENAR]", out)
+        self.assertIn("should_trigger=false -> tidak ada Skill yang cocok", out)
+
+    def test_positive_case_without_keyword_match_is_flagged(self):
+        self.write_skill(
+            "baca-pdf",
+            "Mengekstrak teks dari PDF.",
+            evals=[{
+                "skills": ["baca-pdf"],
+                "query": "Tolong jelaskan metamorfosis katak.",
+                "should_trigger": True,
+            }],
+        )
+        code, out = self.run_eval()
+        self.assertEqual(code, 1)
+        self.assertIn("[TIDAK TERPICU]", out)
+        self.assertIn("tidak ada kata kunci yang cocok dengan baca-pdf", out)
+        self.assertIn("tidak terpicu: 1", out)
+
+    def test_cases_without_should_trigger_and_missing_evals(self):
+        self.write_skill(
+            "baca-pdf",
+            "Mengekstrak teks dari PDF.",
+            evals=[{"skills": ["baca-pdf"], "query": "Ambil teksnya."}],
+        )
+        code, out = self.run_eval()
+        self.assertEqual(code, 0)
+        self.assertIn("tidak ada kasus ber- should_trigger", out)
+
+        kosong = tempfile.TemporaryDirectory()
+        self.addCleanup(kosong.cleanup)
+        dir_polos = os.path.join(kosong.name, "polos")
+        os.makedirs(dir_polos)
+        with open(os.path.join(dir_polos, "SKILL.md"), "w", encoding="utf-8") as fh:
+            fh.write("---\nname: polos\ndescription: Mengolah X.\n---\n")
+        code, out = run_quiet(selection_eval.main, [kosong.name])
+        self.assertEqual(code, 0)
+        self.assertIn("tidak ada kasus ber- should_trigger", out)
+
+    def test_unreadable_evals_and_invalid_library(self):
+        skill_dir = self.write_skill("baca-pdf", "Mengekstrak teks dari PDF.")
+        os.makedirs(os.path.join(skill_dir, "evals"))
+        with open(os.path.join(skill_dir, "evals", "evals.json"), "w", encoding="utf-8") as fh:
+            fh.write("{rusak")
+        code, out = self.run_eval()
+        self.assertEqual(code, 1)
+        self.assertIn("[GAGAL] tidak bisa membaca", out)
+
+        code, _ = run_quiet(selection_eval.main, [os.path.join(self.tmp.name, "tidak-ada")])
+        self.assertEqual(code, 2)
+
+    def test_ranking_scores_query_against_skill_keywords(self):
+        skills = [
+            {"name": "baca-pdf", "keywords": {"baca", "pdf", "teks", "tabel"}},
+            {"name": "kompres-gambar", "keywords": {"kompres", "gambar", "png"}},
+        ]
+        ranked = selection_eval.rank("Ekstrak teks tabel PDF", skills)
+        self.assertEqual(ranked[0][1], "baca-pdf")
+        self.assertEqual(ranked[1], (0.0, "kompres-gambar"))
+        self.assertEqual(selection_eval.score(set(), set()), 0.0)
 
 
 if __name__ == "__main__":

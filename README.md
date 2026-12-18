@@ -38,11 +38,12 @@ self-learning/
 │   ├── progress.py             # rekap kemajuan belajar per bulan dari ledger
 │   ├── source_audit.py         # audit tabel ## Sumber: U, tanpa sumber/tanggal, kedaluwarsa
 │   ├── skill_merge.py          # gabungkan dua Skill yang tumpang tindih jadi draf baru
+│   ├── selection_eval.py       # uji pemilihan Skill dari deskripsi, tanpa model
 │   ├── ledger.py               # riwayat belajar + audit
 │   └── memory.py               # fakta jangka panjang: simpan, cari, ekspor
 └── evals/
     ├── evals.json              # evaluasi untuk Skill ini sendiri
-    └── tests/test_scripts.py   # unit test untuk kedua belas skrip
+    └── tests/test_scripts.py   # unit test untuk ketiga belas skrip
 
 .github/workflows/test.yml      # jalankan validator + unit test di CI
 
@@ -128,6 +129,7 @@ Kalau agent Anda bukan Claude Code tapi memakai format Agent Skills (API `contai
 | Lihat rekap kemajuan bulan ini | `python scripts/progress.py --month 2026-12` |
 | Audit sumber Skill yang kedaluwarsa | `python scripts/source_audit.py ~/.claude/skills` |
 | Gabungkan dua Skill yang tumpang tindih | `python scripts/skill_merge.py <skill-a> <skill-b> --name <nama-baru>` |
+| Uji pemilihan Skill dari deskripsi | `python scripts/selection_eval.py ~/.claude/skills` |
 | Simpan satu fakta | `python scripts/memory.py remember --id <id> --statement "..." --confidence B --source <probe>` |
 | Cari fakta yang boleh dipakai | `python scripts/memory.py recall --query <kata>` |
 | Ekspor memori untuk vector store | `python scripts/memory.py export --out memory-export.jsonl` |
