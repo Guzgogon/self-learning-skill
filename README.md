@@ -20,7 +20,9 @@ self-learning/
 │   ├── ledger.md               # riwayat belajar: tambah, perbarui, audit
 │   ├── memory.md               # fakta: simpan, cari, gantikan, tarik, ekspor
 │   ├── skill-scaffold.md       # kerangka Skill baru + aturan validasi
-│   └── eval-checks.md          # menjalankan eval tanpa shell
+│   ├── eval-checks.md          # menjalankan eval tanpa shell
+│   ├── distill.md              # saring catatan sesi jadi draf SKILL.md
+│   └── skill-index.md          # indeks pustaka + penanda pasangan Skill mirip
 ├── scripts/
 │   ├── scaffold_skill.py       # buat kerangka Skill baru yang sudah valid
 │   ├── validate_skill.py       # validator struktur (exit code 1 bila ERROR)
