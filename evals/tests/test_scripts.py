@@ -35,6 +35,7 @@ run_evals = load_script("run_evals")
 memory = load_script("memory")
 distill = load_script("distill")
 skill_index = load_script("skill_index")
+promote = load_script("promote")
 
 
 def run_quiet(func, *args):
@@ -1251,6 +1252,213 @@ class ExamplesTests(unittest.TestCase):
                 self.assertIn("expected_behavior", case)
                 for check in case.get("checks", []):
                     self.assertIn(check["type"], run_evals.CHECK_TYPES)
+
+
+class PromoteTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = os.path.join(self.tmp.name, "skills")
+        self.ledger = os.path.join(self.tmp.name, "ledger.jsonl")
+        self.skill_dir = os.path.join(self.root, "contoh-skill")
+        os.makedirs(os.path.join(self.skill_dir, "evals"))
+
+    def write_skill(self, status="draft", sumber_row=None, evals=None, extra=""):
+        if sumber_row is None:
+            sumber_row = "| Klaim X terbukti | https://docs.example/x | 2026-12-18 | 1.0 | B |"
+        text = (
+            "---\nname: contoh-skill\ndescription: Mengolah X. Gunakan saat X.\n---\n\n"
+            "# Contoh Skill\n\n## Langkah\n\n1. Lakukan X.\n\n## Sumber\n\n"
+            "| Klaim | Sumber | Tanggal | Versi | Keyakinan |\n|---|---|---|---|---|\n"
+            "%s\n\nStatus: %s\n%s" % (sumber_row, status, extra)
+        )
+        self.write_skill_text(text)
+        if evals is None:
+            evals = [{
+                "skills": ["contoh-skill"],
+                "query": "x",
+                "expected_behavior": ["y"],
+                "checks": [{"type": "structure"}],
+            }]
+        with open(os.path.join(self.skill_dir, "evals", "evals.json"), "w", encoding="utf-8") as fh:
+            json.dump(evals, fh)
+
+    def write_skill_text(self, text):
+        with open(os.path.join(self.skill_dir, "SKILL.md"), "w", encoding="utf-8") as fh:
+            fh.write(text)
+
+    def read_skill(self):
+        with open(os.path.join(self.skill_dir, "SKILL.md"), encoding="utf-8") as fh:
+            return fh.read()
+
+    def run_promote(self, *extra):
+        argv = [
+            self.skill_dir, "--file", self.ledger, "--cwd", self.root, "--date", "2026-12-18",
+        ]
+        return run_quiet(promote.main, argv + list(extra))
+
+    def ledger_entries(self):
+        if not os.path.isfile(self.ledger):
+            return []
+        return ledger.read_entries(self.ledger)
+
+    # --- promosi yang lolos ---
+
+    def test_draft_becomes_trial_and_ledger_gets_entry(self):
+        self.write_skill(status="draft")
+        code, out = self.run_promote()
+        self.assertEqual(code, 0)
+        self.assertIn("status: draft -> trial", out)
+        self.assertIn("Dipromosikan: contoh-skill draft -> trial", out)
+        text = self.read_skill()
+        self.assertIn("Status: trial", text)
+        self.assertNotIn("Status: draft", text)
+
+        entries = self.ledger_entries()
+        self.assertEqual(len(entries), 1)
+        entry = entries[0]
+        self.assertEqual(entry["id"], 1)
+        self.assertEqual(entry["v"], 1)
+        self.assertEqual(entry["target"], "contoh-skill")
+        self.assertEqual(entry["decision"], "skill")
+        self.assertEqual(entry["confidence"], "A")
+        self.assertEqual(entry["verified"], "2026-12-18")
+        self.assertEqual(entry["date"], "2026-12-18")
+        self.assertTrue(entry["sources"])
+        self.assertIn("draft -> trial", entry["note"])
+
+    def test_trial_becomes_stable_and_ids_increment(self):
+        self.write_skill(status="draft")
+        self.run_promote()
+        code, out = self.run_promote()
+        self.assertEqual(code, 0)
+        self.assertIn("status: trial -> stable", out)
+        self.assertIn("Status: stable", self.read_skill())
+        entries = self.ledger_entries()
+        self.assertEqual([entry["id"] for entry in entries], [1, 2])
+        self.assertEqual(entries[1]["decision"], "patch")
+        self.assertEqual(entries[0]["decision"], "skill")
+
+    def test_manual_only_evals_use_lower_confidence(self):
+        self.write_skill(
+            status="draft",
+            evals=[{"skills": ["contoh-skill"], "query": "x", "expected_behavior": ["y"]}],
+        )
+        code, out = self.run_promote()
+        self.assertEqual(code, 0)
+        self.assertIn("0 check dijalankan | 0 gagal", out)
+        self.assertEqual(self.ledger_entries()[0]["confidence"], "B")
+
+    def test_stable_is_not_bumped(self):
+        self.write_skill(status="stable")
+        code, out = self.run_promote()
+        self.assertEqual(code, 0)
+        self.assertIn("sudah stable", out)
+        self.assertIn("Status: stable", self.read_skill())
+        self.assertEqual(self.ledger_entries(), [])
+
+    # --- penghalang ---
+
+    def test_placeholder_sumber_and_missing_evals_json_block(self):
+        self.write_skill(
+            status="draft",
+            sumber_row="| <klaim> | <URL/sumber primer> | <YYYY-MM-DD> | <versi> | <A/B/C/U> |",
+        )
+        os.remove(os.path.join(self.skill_dir, "evals", "evals.json"))
+        before = self.read_skill()
+        code, out = self.run_promote()
+        self.assertEqual(code, 1)
+        self.assertIn("[GAGAL] evals/evals.json tidak ada", out)
+        self.assertIn("[GAGAL] tabel '## Sumber' belum terisi", out)
+        self.assertIn("Tidak ada yang diubah.", out)
+        self.assertEqual(self.read_skill(), before)
+        self.assertEqual(self.ledger_entries(), [])
+
+    def test_missing_evals_dir_blocks(self):
+        self.write_skill(status="draft")
+        os.remove(os.path.join(self.skill_dir, "evals", "evals.json"))
+        os.rmdir(os.path.join(self.skill_dir, "evals"))
+        code, out = self.run_promote()
+        self.assertEqual(code, 1)
+        self.assertIn("[GAGAL] evals/ tidak ada", out)
+        self.assertIn("WARNING", out)
+        self.assertEqual(self.ledger_entries(), [])
+
+    def test_failed_check_blocks_promotion(self):
+        self.write_skill(
+            status="draft",
+            evals=[{
+                "skills": ["contoh-skill"],
+                "query": "x",
+                "expected_behavior": ["y"],
+                "checks": [{"type": "file_exists", "path": "tidak-ada.txt"}],
+            }],
+        )
+        before = self.read_skill()
+        code, out = self.run_promote()
+        self.assertEqual(code, 1)
+        self.assertIn("[GAGAL] check gagal di kasus 1", out)
+        self.assertIn("file_exists", out)
+        self.assertEqual(self.read_skill(), before)
+        self.assertEqual(self.ledger_entries(), [])
+
+    def test_validation_warning_blocks(self):
+        self.write_skill(status="draft")
+        text = self.read_skill().replace(
+            "## Langkah", "Lihat [detail](reference/hilang.md).\n\n## Langkah"
+        )
+        self.write_skill_text(text)
+        code, out = self.run_promote()
+        self.assertEqual(code, 1)
+        self.assertIn("validasi: WARNING tautan rusak", out)
+        self.assertIn("Status: draft", self.read_skill())
+
+    def test_missing_sumber_section_blocks(self):
+        self.write_skill(status="draft")
+        text = self.read_skill()
+        start = text.index("## Sumber")
+        self.write_skill_text(text[:start] + "\nStatus: draft\n")
+        code, out = self.run_promote()
+        self.assertEqual(code, 1)
+        self.assertIn("validasi: WARNING tidak ada bagian '## Sumber'", out)
+        self.assertIn("[GAGAL] bagian '## Sumber' tidak ada", out)
+        self.assertIn("Status: draft", self.read_skill())
+
+    def test_missing_status_line_blocks(self):
+        self.write_skill(status="draft")
+        self.write_skill_text(self.read_skill().replace("Status: draft\n", ""))
+        code, out = self.run_promote()
+        self.assertEqual(code, 1)
+        self.assertIn("baris 'Status:' tidak ditemukan", out)
+
+    def test_unknown_status_blocks(self):
+        self.write_skill(status="beta")
+        code, out = self.run_promote()
+        self.assertEqual(code, 1)
+        self.assertIn("status tidak dikenal: 'beta'", out)
+        self.assertIn("Status: beta", self.read_skill())
+
+    def test_invalid_directory(self):
+        code, _ = run_quiet(promote.main, [os.path.join(self.tmp.name, "tidak-ada")])
+        self.assertEqual(code, 2)
+
+    # --- parsing sumber ---
+
+    def test_filled_sumber_rows_parsing(self):
+        text = (
+            "## Sumber\n\n"
+            "| Klaim | Sumber | Tanggal | Versi | Keyakinan |\n"
+            "|---|---|---|---|---|\n"
+            "| Klaim X | https://docs.example/x | 2026-12-18 | 1.0 | B |\n"
+            "| <klaim> | <URL/sumber primer> | <YYYY-MM-DD> | <versi> | <A/B/C/U> |\n"
+        )
+        rows, filled = promote.filled_sumber_rows(text)
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(len(filled), 1)
+        self.assertIn("https://docs.example/x", filled[0][1])
+        self.assertIsNone(promote.sumber_rows("# Tanpa bagian sumber\n"))
+        _, none_filled = promote.filled_sumber_rows("# Tanpa bagian sumber\n")
+        self.assertEqual(none_filled, [])
 
 
 if __name__ == "__main__":
