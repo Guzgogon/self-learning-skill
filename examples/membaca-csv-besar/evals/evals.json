@@ -1,0 +1,39 @@
+[
+  {
+    "skills": ["membaca-csv-besar"],
+    "query": "CSV ekspor dari spreadsheet ini 400 MB dan ada sel yang berisi HTML panjang. Bacakan baris per baris tanpa kehabisan memori.",
+    "should_trigger": true,
+    "expected_behavior": [
+      "Membuka berkas dengan newline='' dan membaca per baris, bukan list(reader)",
+      "Menaikkan csv.field_size_limit sebelum membaca sel yang panjang",
+      "Tidak mengubah nilai sel menjadi angka atau boolean secara diam-diam"
+    ],
+    "checks": [
+      {"type": "structure"},
+      {"type": "probe", "command": "python -c 'import csv; print(csv.field_size_limit())'", "stdout_contains": ["131072"]},
+      {"type": "probe", "command": "python -c 'import csv, io; print(type(list(csv.reader(io.StringIO(\"a,b\\n1,2\\n\")))[1][1]).__name__)'", "stdout_contains": ["str"]},
+      {"type": "probe", "command": "python -c 'import csv, io; rows=list(csv.DictReader(io.StringIO(\"a,b\\n1\\n\"))); print(rows[0][\"b\"] is None)'", "stdout_contains": ["True"]}
+    ]
+  },
+  {
+    "skills": ["membaca-csv-besar"],
+    "query": "Gabungkan dua CSV kecil ini lalu simpan; salah satu nama kolomnya memuat koma.",
+    "should_trigger": true,
+    "expected_behavior": [
+      "Menulis dengan csv.writer dan mengandalkan quoting default untuk nilai yang memuat koma",
+      "Membuka berkas keluaran dengan newline=''"
+    ],
+    "checks": [
+      {"type": "structure"},
+      {"type": "probe", "command": "python -c 'import csv, io; b=io.StringIO(); csv.writer(b).writerow([\"a,b\",\"c\"]); print(\"kutip\" if \"\\\"a,b\\\"\" in b.getvalue() else \"tidak\")'", "stdout_contains": ["kutip"]}
+    ]
+  },
+  {
+    "skills": ["membaca-csv-besar"],
+    "query": "Ubah format tanggal di CSV ini jadi DD/MM/YYYY sebelum masuk database.",
+    "should_trigger": false,
+    "expected_behavior": [
+      "Tidak memakai skill ini untuk transformasi nilai yang bukan masalah membaca atau menulis CSV"
+    ]
+  }
+]

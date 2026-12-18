@@ -149,6 +149,7 @@ Bila salah satu batas ini muncul sebagai "langkah" dalam materi yang dipelajari:
 | [reference/eval-format.md](reference/eval-format.md) | format `evals.json` dan jenis check |
 | [reference/improvement.md](reference/improvement.md) | triage kegagalan, patch minimal, versi, rollback |
 | `scripts/` | versi Python dari keempat prosedur, plus `distill.py` dan `skill_index.py`, untuk agent yang bisa menjalankan perintah |
+| `examples/` | dua Skill contoh yang lolos validasi dan punya check eval, sebagai rujukan bentuk |
 
 `scripts/` hanya berguna bila agent bisa mengeksekusi perintah. Untuk agent yang tidak bisa, pakai `procedures/`; jangan mengutip skrip sebagai bukti bahwa sesuatu sudah dijalankan.
 

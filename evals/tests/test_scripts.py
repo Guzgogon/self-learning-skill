@@ -17,6 +17,7 @@ from datetime import date
 from pathlib import Path
 
 SKILL_DIR = Path(__file__).resolve().parents[2] / "self-learning"
+EXAMPLES_DIR = SKILL_DIR.parent / "examples"
 
 
 def load_script(name):
@@ -1205,6 +1206,51 @@ class SkillIndexTests(unittest.TestCase):
         self.assertIn("== Pasangan mirip (0)", out)
         self.assertIn("tidak ada", out)
         self.assertIn("pasangan mirip: 0", out)
+
+
+class ExamplesTests(unittest.TestCase):
+    def example_dirs(self):
+        return sorted(
+            path for path in EXAMPLES_DIR.iterdir()
+            if path.is_dir() and (path / "SKILL.md").is_file()
+        )
+
+    def test_example_skills_are_valid(self):
+        dirs = self.example_dirs()
+        self.assertGreaterEqual(len(dirs), 1, "examples/ harus berisi minimal satu Skill")
+        for path in dirs:
+            _, meta, errors, warnings = validate_skill.validate(str(path))
+            self.assertEqual(errors, [], "%s: %s" % (path.name, errors))
+            self.assertEqual(warnings, [], "%s: %s" % (path.name, warnings))
+            self.assertEqual(meta["name"], path.name)
+
+    def test_example_skills_have_reference_evals_and_sources(self):
+        for path in self.example_dirs():
+            self.assertTrue(
+                (path / "reference").is_dir(), "%s harus punya reference/" % path.name
+            )
+            self.assertTrue(
+                os.path.isfile(os.path.join(str(path), "evals", "evals.json")),
+                "%s harus punya evals/evals.json" % path.name,
+            )
+            text = (path / "SKILL.md").read_text(encoding="utf-8")
+            self.assertIn("## Sumber", text)
+            self.assertNotIn("<klaim>", text, "tabel Sumber harus terisi")
+            self.assertNotIn("<URL/sumber primer>", text)
+
+    def test_example_evals_use_known_checks(self):
+        for path in self.example_dirs():
+            cases, error = run_evals.load_cases(
+                os.path.join(str(path), "evals", "evals.json")
+            )
+            self.assertIsNone(error)
+            self.assertTrue(cases)
+            for case in cases:
+                self.assertIn(path.name, case["skills"])
+                self.assertIn("query", case)
+                self.assertIn("expected_behavior", case)
+                for check in case.get("checks", []):
+                    self.assertIn(check["type"], run_evals.CHECK_TYPES)
 
 
 if __name__ == "__main__":

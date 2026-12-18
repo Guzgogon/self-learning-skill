@@ -34,6 +34,16 @@ self-learning/
     └── tests/test_scripts.py   # unit test untuk ketujuh skrip
 
 .github/workflows/test.yml      # jalankan validator + unit test di CI
+
+examples/                       # dua Skill contoh: rujukan bentuk yang lolos validasi
+├── membaca-csv-besar/
+│   ├── SKILL.md
+│   ├── reference/kuirk-csv.md
+│   └── evals/evals.json
+└── berkas-sementara-aman/
+    ├── SKILL.md
+    ├── reference/tempfile.md
+    └── evals/evals.json
 ```
 
 Skrip: Python 3.8+, hanya stdlib, tanpa instalasi. Uji lokal:
@@ -41,6 +51,17 @@ Skrip: Python 3.8+, hanya stdlib, tanpa instalasi. Uji lokal:
 ```bash
 python -m unittest discover -s evals/tests -v
 ```
+
+## Contoh Skill
+
+`examples/` berisi dua Skill yang dibuat lewat proses di `SKILL.md`, lengkap dengan `reference/`, `evals/`, dan tabel `## Sumber` yang terisi. Fungsinya rujukan bentuk: saat membuat Skill sendiri, bandingkan bagian demi bagian dengan salah satu contoh ini.
+
+| Contoh | Yang ditunjukkan |
+|---|---|
+| `examples/membaca-csv-besar/` | deskripsi "apa + kapan" dengan kata yang dipakai user, bagian Gagal dari error yang benar-benar muncul, kuirk yang dipindah ke `reference/` |
+| `examples/berkas-sementara-aman/` | tabel pilihan API di Langkah, perbedaan versi Python yang dicatat di Sumber, verifikasi yang bisa dijalankan ulang |
+
+Keduanya lolos `validate_skill.py --strict`, dan check mesinnya (`structure` + `probe`) dijalankan CI lewat `run_evals.py examples`. Tabel Sumber menandai klaim dokumen dengan `B`; klaim yang dibuktikan probe di `evals/evals.json` ditandai `A`.
 
 ## Dua jalur pemakaian
 

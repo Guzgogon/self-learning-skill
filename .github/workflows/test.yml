@@ -25,5 +25,11 @@ jobs:
       - name: Run the skill's own eval checks
         run: python self-learning/scripts/run_evals.py self-learning
 
+      - name: Validate the example skills
+        run: python self-learning/scripts/validate_skill.py examples/* --strict
+
+      - name: Run the example skills' eval checks
+        run: python self-learning/scripts/run_evals.py examples
+
       - name: Unit tests for the scripts
         run: python -m unittest discover -s evals/tests -v

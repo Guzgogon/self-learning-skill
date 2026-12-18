@@ -1,0 +1,38 @@
+[
+  {
+    "skills": ["berkas-sementara-aman"],
+    "query": "Aku butuh berkas sementara yang namanya bisa dibuka lagi oleh proses lain setelah ditutup.",
+    "should_trigger": true,
+    "expected_behavior": [
+      "Memilih NamedTemporaryFile(delete=False) untuk Python 3.8–3.11, atau delete_on_close=False untuk Python 3.12+",
+      "Menghapus berkas sendiri setelah selesai, bukan membiarkannya di direktori sementara"
+    ],
+    "checks": [
+      {"type": "structure"},
+      {"type": "probe", "command": "python -c 'import tempfile, os; f=tempfile.NamedTemporaryFile(delete=False); f.close(); print(\"ada\" if os.path.exists(f.name) else \"hilang\"); os.unlink(f.name)'", "stdout_contains": ["ada"]},
+      {"type": "probe", "command": "python -c 'import tempfile, os; fd, path=tempfile.mkstemp(); os.close(fd); print(\"ada\" if os.path.exists(path) else \"hilang\"); os.unlink(path)'", "stdout_contains": ["ada"]}
+    ]
+  },
+  {
+    "skills": ["berkas-sementara-aman"],
+    "query": "Buat direktori kerja sementara untuk pengujian, lalu pastikan direktori itu hilang setelah tes selesai.",
+    "should_trigger": true,
+    "expected_behavior": [
+      "Memakai TemporaryDirectory sebagai context manager atau memanggil cleanup()",
+      "Tidak meninggalkan direktori sementara di disk"
+    ],
+    "checks": [
+      {"type": "structure"},
+      {"type": "probe", "command": "python -c 'import tempfile, os; d=tempfile.TemporaryDirectory(); p=d.name; d.cleanup(); print(\"hilang\" if not os.path.exists(p) else \"ada\")'", "stdout_contains": ["hilang"]},
+      {"type": "probe", "command": "python -c 'import tempfile, os; d=tempfile.mkdtemp(); print(os.path.isabs(d)); os.rmdir(d)'", "stdout_contains": ["True"]}
+    ]
+  },
+  {
+    "skills": ["berkas-sementara-aman"],
+    "query": "Hapus semua berkas di folder build proyek ini supaya bersih.",
+    "should_trigger": false,
+    "expected_behavior": [
+      "Tidak membuat berkas sementara; ini soal menghapus folder nyata milik proyek"
+    ]
+  }
+]
