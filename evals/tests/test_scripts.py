@@ -46,6 +46,7 @@ stale_skills = load_script("stale_skills")
 library_health = load_script("library_health")
 skill_find = load_script("skill_find")
 library_pack = load_script("library_pack")
+library_unpack = load_script("library_unpack")
 
 
 def run_quiet(func, *args):
@@ -2922,6 +2923,247 @@ class LibraryPackTests(unittest.TestCase):
             [self.library, "--out", os.path.join(self.root, "folder")],
         )
         self.assertEqual(code, 2)
+
+
+class LibraryUnpackTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = self.tmp.name
+        self.library = os.path.join(self.root, "skills")
+        os.makedirs(self.library)
+        self.archive = os.path.join(self.root, "pustaka.zip")
+        self.target = os.path.join(self.root, "restored")
+
+    def write_skill(self, name, description, reference=None, evals=None):
+        skill_dir = os.path.join(self.library, name)
+        os.makedirs(skill_dir, exist_ok=True)
+        with open(os.path.join(skill_dir, "SKILL.md"), "w", encoding="utf-8") as fh:
+            fh.write(
+                "---\nname: %s\ndescription: %s\n---\n\n# %s\n" % (
+                    name, description, name.title(),
+                )
+            )
+        for rel, content in (reference or {}).items():
+            path = os.path.join(skill_dir, "reference", rel)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write(content)
+        if evals is not None:
+            os.makedirs(os.path.join(skill_dir, "evals"), exist_ok=True)
+            with open(
+                os.path.join(skill_dir, "evals", "evals.json"), "w", encoding="utf-8"
+            ) as fh:
+                fh.write(evals)
+        return skill_dir
+
+    def pack(self):
+        if os.path.exists(self.archive):
+            os.remove(self.archive)
+        code, _ = run_quiet(library_pack.main, [self.library, "--out", self.archive])
+        self.assertEqual(code, 0)
+        return self.archive
+
+    def run_unpack(self, *extra):
+        return run_quiet(
+            library_unpack.main, [self.archive, self.target] + list(extra)
+        )
+
+    def run_unpack_err(self, archive=None, target=None):
+        err = io.StringIO()
+        with redirect_stdout(io.StringIO()), redirect_stderr(err):
+            code = library_unpack.main(
+                [archive or self.archive, target or self.target]
+            )
+        return code, err.getvalue()
+
+    def read(self, path):
+        with open(path, encoding="utf-8") as fh:
+            return fh.read()
+
+    def make_zip(self, files):
+        with zipfile.ZipFile(self.archive, "w") as archive:
+            for name, content in files.items():
+                archive.writestr(name, content)
+        return self.archive
+
+    # --- pemulihan ---
+
+    def test_unpack_restores_skills_and_reports(self):
+        self.write_skill(
+            "baca-pdf",
+            "Mengekstrak teks dan tabel dari PDF.",
+            reference={"kuirk.md": "kuirk pdf\n"},
+            evals="[]\n",
+        )
+        self.write_skill("kompres-pdf", "Mengompres PDF ke ukuran kecil.")
+        self.pack()
+        with open(self.archive, "rb") as fh:
+            archive_before = fh.read()
+        with open(os.path.join(self.library, "baca-pdf", "SKILL.md"), encoding="utf-8") as fh:
+            skill_before = fh.read()
+
+        code, out = self.run_unpack()
+        self.assertEqual(code, 0)
+        self.assertIn("== Buka arsip %s" % self.archive, out)
+        self.assertIn("manifest: 2 Skill | dikemas %s" % date.today().isoformat(), out)
+        self.assertIn("tujuan: %s" % self.target, out)
+        self.assertIn("- baca-pdf (3 berkas)", out)
+        self.assertIn("- kompres-pdf (1 berkas)", out)
+        self.assertIn("Skill: 2 | berkas: 4", out)
+
+        self.assertEqual(
+            self.read(os.path.join(self.target, "baca-pdf", "SKILL.md")), skill_before
+        )
+        self.assertEqual(
+            self.read(os.path.join(self.target, "baca-pdf", "reference", "kuirk.md")),
+            "kuirk pdf\n",
+        )
+        self.assertEqual(
+            self.read(os.path.join(self.target, "baca-pdf", "evals", "evals.json")), "[]\n"
+        )
+        self.assertIn(
+            "Mengompres PDF ke ukuran kecil.",
+            self.read(os.path.join(self.target, "kompres-pdf", "SKILL.md")),
+        )
+        self.assertFalse(os.path.exists(os.path.join(self.target, "manifest.json")))
+
+        with open(self.archive, "rb") as fh:
+            self.assertEqual(fh.read(), archive_before)
+
+    def test_existing_skill_dir_blocks_without_force_then_force_replaces(self):
+        self.write_skill("baca-pdf", "Mengekstrak teks dari PDF.")
+        self.write_skill("kompres-pdf", "Mengompres PDF.")
+        self.pack()
+        os.makedirs(os.path.join(self.target, "kompres-pdf"))
+        with open(
+            os.path.join(self.target, "kompres-pdf", "SKILL.md"), "w", encoding="utf-8"
+        ) as fh:
+            fh.write("lama\n")
+        with open(
+            os.path.join(self.target, "kompres-pdf", "lama.txt"), "w", encoding="utf-8"
+        ) as fh:
+            fh.write("berkas lama\n")
+
+        code, out = self.run_unpack()
+        self.assertEqual(code, 2)
+        self.assertIn("[GAGAL] direktori Skill sudah ada: kompres-pdf", out)
+        self.assertIn("Tidak ada yang diubah.", out)
+        self.assertEqual(
+            self.read(os.path.join(self.target, "kompres-pdf", "SKILL.md")), "lama\n"
+        )
+        self.assertFalse(os.path.exists(os.path.join(self.target, "baca-pdf")))
+
+        code, out = self.run_unpack("--force")
+        self.assertEqual(code, 0)
+        self.assertIn("Mengompres PDF.", self.read(
+            os.path.join(self.target, "kompres-pdf", "SKILL.md")
+        ))
+        self.assertFalse(
+            os.path.exists(os.path.join(self.target, "kompres-pdf", "lama.txt"))
+        )
+        self.assertTrue(
+            os.path.isfile(os.path.join(self.target, "baca-pdf", "SKILL.md"))
+        )
+
+    # --- manifest dan isi arsip ---
+
+    def test_missing_and_bad_manifest(self):
+        self.make_zip({"baca-pdf/SKILL.md": "---\nname: baca-pdf\n---\n"})
+        code, err = self.run_unpack_err()
+        self.assertEqual(code, 2)
+        self.assertIn("manifest.json tidak ada di arsip", err)
+        self.assertFalse(os.path.exists(self.target))
+
+        self.make_zip({
+            "manifest.json": "{rusak",
+            "baca-pdf/SKILL.md": "---\nname: baca-pdf\n---\n",
+        })
+        code, err = self.run_unpack_err()
+        self.assertEqual(code, 2)
+        self.assertIn("bukan JSON yang sah", err)
+
+        self.make_zip({
+            "manifest.json": "[]",
+            "baca-pdf/SKILL.md": "---\nname: baca-pdf\n---\n",
+        })
+        code, err = self.run_unpack_err()
+        self.assertEqual(code, 2)
+        self.assertIn("daftar 'skills'", err)
+
+        self.make_zip({
+            "manifest.json": json.dumps({"v": 1, "skills": [{"files": 1}]}),
+            "baca-pdf/SKILL.md": "---\nname: baca-pdf\n---\n",
+        })
+        code, err = self.run_unpack_err()
+        self.assertEqual(code, 2)
+        self.assertIn("tanpa 'name'", err)
+
+    def test_archive_must_match_manifest(self):
+        self.make_zip({
+            "manifest.json": json.dumps({
+                "v": 1,
+                "skills": [{"name": "baca-pdf", "description": "x", "files": 2}],
+            }),
+            "baca-pdf/SKILL.md": "---\nname: baca-pdf\n---\n",
+        })
+        code, err = self.run_unpack_err()
+        self.assertEqual(code, 2)
+        self.assertIn("tidak cocok dengan manifest", err)
+
+        self.make_zip({
+            "manifest.json": json.dumps({
+                "v": 1,
+                "skills": [{"name": "baca-pdf", "description": "x", "files": 1}],
+            }),
+            "baca-pdf/SKILL.md": "---\nname: baca-pdf\n---\n",
+            "kompres-pdf/SKILL.md": "---\nname: kompres-pdf\n---\n",
+        })
+        code, err = self.run_unpack_err()
+        self.assertEqual(code, 2)
+        self.assertIn("jumlah Skill di manifest", err)
+
+        self.make_zip({
+            "manifest.json": json.dumps({
+                "v": 1,
+                "skills": [{"name": "kosong", "description": "x", "files": 1}],
+            }),
+            "kosong/catatan.txt": "tanpa SKILL.md\n",
+        })
+        code, err = self.run_unpack_err()
+        self.assertEqual(code, 2)
+        self.assertIn("direktori tanpa SKILL.md", err)
+
+        self.make_zip({
+            "manifest.json": json.dumps({
+                "v": 1,
+                "skills": [{"name": "baca-pdf", "description": "x", "files": 1}],
+            }),
+            "baca-pdf/SKILL.md": "---\nname: baca-pdf\n---\n",
+            "baca-pdf/../evil.txt": "keluar\n",
+        })
+        code, err = self.run_unpack_err()
+        self.assertEqual(code, 2)
+        self.assertIn("entri arsip tidak aman", err)
+
+    def test_invalid_arguments(self):
+        code, err = self.run_unpack_err(archive=os.path.join(self.root, "tidak-ada.zip"))
+        self.assertEqual(code, 2)
+        self.assertIn("arsip tidak ditemukan", err)
+
+        with open(self.archive, "w", encoding="utf-8") as fh:
+            fh.write("bukan zip\n")
+        code, err = self.run_unpack_err()
+        self.assertEqual(code, 2)
+        self.assertIn("tidak bisa membuka arsip", err)
+
+        self.pack()
+        file_target = os.path.join(self.root, "bukan-direktori")
+        with open(file_target, "w", encoding="utf-8") as fh:
+            fh.write("x\n")
+        code, err = self.run_unpack_err(target=file_target)
+        self.assertEqual(code, 2)
+        self.assertIn("tujuan bukan direktori", err)
 
 
 if __name__ == "__main__":
