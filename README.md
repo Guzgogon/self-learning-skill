@@ -61,11 +61,12 @@ self-learning/
 │   ├── library_slice.py        # kemas hanya Skill terpilih (nama/pola) ke arsip zip
 │   ├── library_catalog.py      # tulis katalog Markdown semua Skill (nama, deskripsi, status, klaim)
 │   ├── release_notes.py        # catatan rilis Markdown dari perbandingan dua arsip/pustaka
+│   ├── release_cut.py          # potong rilis: arsip bertanggal + catatan rilis Markdown
 │   ├── ledger.py               # riwayat belajar + audit
 │   └── memory.py               # fakta jangka panjang: simpan, cari, ekspor
 └── evals/
     ├── evals.json              # evaluasi untuk Skill ini sendiri
-    └── tests/test_scripts.py   # unit test untuk keduapuluh tiga skrip
+    └── tests/test_scripts.py   # unit test untuk keduapuluh empat skrip
 
 .github/workflows/test.yml      # jalankan validator + unit test di CI
 
@@ -162,6 +163,7 @@ Kalau agent Anda bukan Claude Code tapi memakai format Agent Skills (API `contai
 | Kemas sebagian Skill terpilih | `python scripts/library_slice.py ~/.claude/skills --out sebagian.zip --pattern "*pdf"` |
 | Tulis katalog Markdown pustaka | `python scripts/library_catalog.py ~/.claude/skills --out katalog.md` |
 | Tulis catatan rilis dari dua arsip | `python scripts/release_notes.py lama.zip baru.zip --out rilis.md` |
+| Potong satu rilis: arsip bertanggal + catatan rilis | `python scripts/release_cut.py ~/.claude/skills --out-dir rilis` |
 | Simpan satu fakta | `python scripts/memory.py remember --id <id> --statement "..." --confidence B --source <probe>` |
 | Cari fakta yang boleh dipakai | `python scripts/memory.py recall --query <kata>` |
 | Ekspor memori untuk vector store | `python scripts/memory.py export --out memory-export.jsonl` |

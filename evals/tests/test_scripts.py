@@ -7,6 +7,7 @@ import importlib.util
 import io
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -52,6 +53,7 @@ link_check = load_script("link_check")
 library_slice = load_script("library_slice")
 library_catalog = load_script("library_catalog")
 release_notes = load_script("release_notes")
+release_cut = load_script("release_cut")
 
 
 def run_quiet(func, *args):
@@ -3897,6 +3899,220 @@ class ReleaseNotesTests(unittest.TestCase):
         code, err = self.run_notes_err(self.left, not_zip)
         self.assertEqual(code, 2)
         self.assertIn("bukan arsip zip", err)
+
+
+class ReleaseCutTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = self.tmp.name
+        self.library = os.path.join(self.root, "pustaka")
+        self.releases = os.path.join(self.root, "rilis")
+        os.makedirs(self.library)
+        self.today = date.today().isoformat()
+        self.archive = os.path.join(self.releases, "release-%s.zip" % self.today)
+        self.notes = os.path.join(self.releases, "release-%s.md" % self.today)
+
+    def write_skill(self, name, description, reference=None, library=None):
+        skill_dir = os.path.join(library or self.library, name)
+        os.makedirs(skill_dir, exist_ok=True)
+        with open(os.path.join(skill_dir, "SKILL.md"), "w", encoding="utf-8") as fh:
+            fh.write(
+                "---\nname: %s\ndescription: %s\n---\n\n# %s\n" % (
+                    name, description, name.title(),
+                )
+            )
+        for rel, content in (reference or {}).items():
+            path = os.path.join(skill_dir, "reference", rel)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write(content)
+        return skill_dir
+
+    def cut(self, *extra):
+        return run_quiet(
+            release_cut.main, [self.library, "--out-dir", self.releases] + list(extra)
+        )
+
+    def cut_err(self, *extra):
+        err = io.StringIO()
+        with redirect_stdout(io.StringIO()), redirect_stderr(err):
+            code = release_cut.main(
+                [self.library, "--out-dir", self.releases] + list(extra)
+            )
+        return code, err.getvalue()
+
+    def read(self, path):
+        with open(path, encoding="utf-8") as fh:
+            return fh.read()
+
+    def pack_previous(self, day):
+        archive = os.path.join(self.releases, "release-%s.zip" % day)
+        code, _ = run_quiet(
+            library_pack.main, [self.library, "--out", archive]
+        )
+        self.assertEqual(code, 0)
+        return archive
+
+    # --- rilis pertama dan rilis berikutnya ---
+
+    def test_first_release_writes_dated_archive_and_notes(self):
+        self.write_skill(
+            "baca-pdf", "Mengekstrak teks dan tabel dari PDF.",
+            reference={"kuirk.md": "kuirk pdf\n"},
+        )
+        self.write_skill("kompres-pdf", "Mengompres PDF ke ukuran kecil.")
+
+        code, out = self.cut()
+        self.assertEqual(code, 0)
+        self.assertIn("sebelumnya: tidak ada", out)
+        self.assertIn("arsip: %s" % self.archive, out)
+        self.assertIn("catatan: %s" % self.notes, out)
+        self.assertIn("Skill: 2 | baru: 2 | dihapus: 0 | deskripsi: 0 | berkas: 0", out)
+
+        self.assertTrue(os.path.isfile(self.archive))
+        self.assertFalse(os.path.exists(self.archive + ".tmp"))
+        with zipfile.ZipFile(self.archive) as archive:
+            names = sorted(archive.namelist())
+            self.assertEqual(
+                names,
+                [
+                    "baca-pdf/SKILL.md",
+                    "baca-pdf/reference/kuirk.md",
+                    "kompres-pdf/SKILL.md",
+                    "manifest.json",
+                ],
+            )
+            manifest = json.loads(archive.read("manifest.json").decode("utf-8"))
+        self.assertEqual(manifest["date"], self.today)
+        self.assertEqual(
+            [item["name"] for item in manifest["skills"]], ["baca-pdf", "kompres-pdf"]
+        )
+
+        text = self.read(self.notes)
+        self.assertIn("# Catatan Rilis", text)
+        self.assertIn(
+            "Perbandingan: (rilis pertama) -> %s" % self.archive, text
+        )
+        self.assertIn("- `baca-pdf` — Mengekstrak teks dan tabel dari PDF.", text)
+        self.assertIn("- `kompres-pdf` — Mengompres PDF ke ukuran kecil.", text)
+        self.assertEqual(text.count("- tidak ada"), 3)
+
+    def test_next_release_compares_with_previous_archive(self):
+        self.write_skill("skill-lama", "Lama.")
+        self.write_skill(
+            "skill-ubah", "Versi satu.", reference={"lama.md": "isi lama\n"}
+        )
+        previous = self.pack_previous("2020-01-01")
+        with open(previous, "rb") as fh:
+            previous_bytes = fh.read()
+
+        shutil.rmtree(self.library)
+        os.makedirs(self.library)
+        self.write_skill("skill-baru", "Baru.")
+        self.write_skill(
+            "skill-ubah", "Versi dua.", reference={"baru.md": "isi baru\n"}
+        )
+
+        code, out = self.cut()
+        self.assertEqual(code, 0)
+        self.assertIn("sebelumnya: %s" % previous, out)
+        self.assertIn("Skill: 2 | baru: 1 | dihapus: 1 | deskripsi: 1 | berkas: 1", out)
+
+        text = self.read(self.notes)
+        self.assertIn("Perbandingan: %s -> %s" % (previous, self.archive), text)
+        self.assertIn("## Skill baru", text)
+        self.assertIn("- `skill-baru` — Baru.", text)
+        self.assertIn("- `skill-lama`", text)
+        self.assertIn("### `skill-ubah`", text)
+        self.assertIn("- Sebelum: Versi satu.", text)
+        self.assertIn("- Sesudah: Versi dua.", text)
+        self.assertIn("- ditambah: `reference/baru.md`", text)
+        self.assertIn("- dihapus: `reference/lama.md`", text)
+        self.assertIn("- berubah: `SKILL.md`", text)
+
+        with open(previous, "rb") as fh:
+            self.assertEqual(fh.read(), previous_bytes)
+
+    # --- arsip yang sudah ada ---
+
+    def test_existing_release_needs_force(self):
+        self.write_skill("baca-pdf", "Versi satu.")
+        self.assertEqual(self.cut()[0], 0)
+        with open(self.archive, "rb") as fh:
+            first_bytes = fh.read()
+        first_notes = self.read(self.notes)
+
+        self.write_skill("baca-pdf", "Versi dua.")
+        code, err = self.cut_err()
+        self.assertEqual(code, 2)
+        self.assertIn("arsip rilis sudah ada", err)
+        self.assertIn("--force", err)
+        with open(self.archive, "rb") as fh:
+            self.assertEqual(fh.read(), first_bytes)
+        self.assertEqual(self.read(self.notes), first_notes)
+
+        code, out = self.cut("--force")
+        self.assertEqual(code, 0)
+        self.assertIn("arsip: %s" % self.archive, out)
+        with open(self.archive, "rb") as fh:
+            self.assertNotEqual(fh.read(), first_bytes)
+        with zipfile.ZipFile(self.archive) as archive:
+            manifest = json.loads(archive.read("manifest.json").decode("utf-8"))
+        self.assertEqual(
+            manifest["skills"][0]["description"], "Versi dua."
+        )
+
+    # --- masukan salah ---
+
+    def test_rejects_missing_library_and_bad_previous_archive(self):
+        self.write_skill("baca-pdf", "Mengekstrak teks dari PDF.")
+        missing = os.path.join(self.root, "tidak-ada")
+        err = io.StringIO()
+        with redirect_stdout(io.StringIO()), redirect_stderr(err):
+            code = release_cut.main(
+                [missing, "--out-dir", self.releases]
+            )
+        self.assertEqual(code, 2)
+        self.assertIn("bukan direktori", err.getvalue())
+        self.assertFalse(os.path.exists(self.archive))
+
+        os.makedirs(self.releases, exist_ok=True)
+        with open(
+            os.path.join(self.releases, "release-2020-01-01.zip"), "w",
+            encoding="utf-8",
+        ) as fh:
+            fh.write("bukan arsip\n")
+        code, err = self.cut_err()
+        self.assertEqual(code, 2)
+        self.assertIn("arsip sebelumnya", err)
+        self.assertIn("bukan arsip zip", err)
+        self.assertFalse(os.path.exists(self.archive))
+        self.assertFalse(os.path.exists(self.notes))
+
+    # --- berkas Skill asal tidak diubah ---
+
+    def test_library_is_only_read(self):
+        skill_dir = self.write_skill(
+            "baca-pdf", "Mengekstrak teks dari PDF.",
+            reference={"kuirk.md": "kuirk pdf\n"},
+        )
+        skill_before = self.read(os.path.join(skill_dir, "SKILL.md"))
+        reference_before = self.read(os.path.join(skill_dir, "reference", "kuirk.md"))
+        listing_before = sorted(os.listdir(self.library))
+
+        self.assertEqual(self.cut()[0], 0)
+
+        self.assertEqual(sorted(os.listdir(self.library)), listing_before)
+        self.assertEqual(sorted(os.listdir(skill_dir)), ["SKILL.md", "reference"])
+        self.assertEqual(self.read(os.path.join(skill_dir, "SKILL.md")), skill_before)
+        self.assertEqual(
+            self.read(os.path.join(skill_dir, "reference", "kuirk.md")),
+            reference_before,
+        )
+        self.assertEqual(sorted(os.listdir(self.releases)), [
+            "release-%s.md" % self.today, "release-%s.zip" % self.today,
+        ])
 
 
 if __name__ == "__main__":
