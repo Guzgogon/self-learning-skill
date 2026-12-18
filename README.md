@@ -68,11 +68,12 @@ self-learning/
 │   ├── catalog_insert.py       # sisipkan katalog Markdown di antara penanda berkas
 │   ├── skill_grep.py           # cari kata/pola regex di semua berkas Skill, hanya membaca
 │   ├── link_fix.py             # perbaiki tautan relatif Skill sesuai usulan link_check
+│   ├── library_stats.py        # ringkasan statistik pustaka: berkas, baris, status, keyakinan
 │   ├── ledger.py               # riwayat belajar + audit
 │   └── memory.py               # fakta jangka panjang: simpan, cari, ekspor
 └── evals/
     ├── evals.json              # evaluasi untuk Skill ini sendiri
-    └── tests/test_scripts.py   # unit test untuk keduapuluh tujuh skrip
+    └── tests/test_scripts.py   # unit test untuk keduapuluh delapan skrip
 
 .github/workflows/test.yml      # jalankan validator + unit test di CI
 
@@ -173,6 +174,7 @@ Kalau agent Anda bukan Claude Code tapi memakai format Agent Skills (API `contai
 | Sisipkan katalog ke README di antara penanda | `python scripts/catalog_insert.py ~/.claude/skills --file README.md` |
 | Cari kata atau pola regex di semua berkas Skill | `python scripts/skill_grep.py ~/.claude/skills "kuirk"` |
 | Perbaiki tautan relatif rusak sesuai usulan | `python scripts/link_fix.py ~/.claude/skills --check` |
+| Ringkasan statistik satu pustaka | `python scripts/library_stats.py ~/.claude/skills` |
 | Simpan satu fakta | `python scripts/memory.py remember --id <id> --statement "..." --confidence B --source <probe>` |
 | Cari fakta yang boleh dipakai | `python scripts/memory.py recall --query <kata>` |
 | Ekspor memori untuk vector store | `python scripts/memory.py export --out memory-export.jsonl` |

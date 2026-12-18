@@ -57,6 +57,7 @@ release_cut = load_script("release_cut")
 catalog_insert = load_script("catalog_insert")
 skill_grep = load_script("skill_grep")
 link_fix = load_script("link_fix")
+library_stats = load_script("library_stats")
 
 
 def run_quiet(func, *args):
@@ -4676,6 +4677,172 @@ class LinkFixTests(unittest.TestCase):
             code = link_fix.main([missing])
         self.assertEqual(code, 2)
         self.assertIn("bukan direktori", err.getvalue())
+
+
+class LibraryStatsTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = self.tmp.name
+        self.library = os.path.join(self.root, "pustaka")
+        os.makedirs(self.library)
+
+    def write_skill(self, name, description, status=None, sumber=None,
+                    reference=None, evals=None, extra=None):
+        skill_dir = os.path.join(self.library, name)
+        os.makedirs(skill_dir, exist_ok=True)
+        body = [
+            "---",
+            "name: %s" % name,
+            "description: %s" % description,
+            "---",
+            "",
+            "# %s" % name.title(),
+        ]
+        if status is not None:
+            body += ["", "Status: %s" % status]
+        if sumber is not None:
+            body += [
+                "",
+                "## Sumber",
+                "",
+                "| Klaim | Sumber | Tanggal | Versi | Keyakinan |",
+                "|---|---|---|---|---|",
+            ]
+            for claim, label in sumber:
+                body.append(
+                    "| %s | probe: %s | 2026-12-18 | 1 | %s |"
+                    % (claim, claim, label)
+                )
+        with open(os.path.join(skill_dir, "SKILL.md"), "w", encoding="utf-8") as fh:
+            fh.write("\n".join(body) + "\n")
+        for rel, content in (reference or {}).items():
+            path = os.path.join(skill_dir, "reference", rel)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write(content)
+        if evals is not None:
+            os.makedirs(os.path.join(skill_dir, "evals"), exist_ok=True)
+            with open(
+                os.path.join(skill_dir, "evals", "evals.json"), "w", encoding="utf-8"
+            ) as fh:
+                fh.write(evals)
+        if extra is not None:
+            with open(os.path.join(skill_dir, extra[0]), "w", encoding="utf-8") as fh:
+                fh.write(extra[1])
+        return skill_dir
+
+    def run_stats(self):
+        return run_quiet(library_stats.main, [self.library])
+
+    def read(self, path):
+        with open(path, encoding="utf-8") as fh:
+            return fh.read()
+
+    def line_count(self, path):
+        return len(self.read(path).splitlines())
+
+    # --- jumlah Skill, berkas, dan baris per bagian ---
+
+    def test_counts_files_lines_status_and_confidence(self):
+        skill_dir = self.write_skill(
+            "baca-pdf",
+            "Mengekstrak teks dari PDF.",
+            status="trial",
+            sumber=[("Teks", "A"), ("Tabel", "B")],
+            reference={"kuirk.md": "baris satu\nbaris dua\nbaris tiga\n"},
+            evals="[{}]\n",
+        )
+        other_dir = self.write_skill("kompres-pdf", "Mengompres berkas PDF.")
+        skill_md = os.path.join(skill_dir, "SKILL.md")
+        skill_before = self.read(skill_md)
+        listing_before = sorted(os.listdir(self.library))
+
+        code, out = self.run_stats()
+        self.assertEqual(code, 0)
+        self.assertIn("== Statistik pustaka %s" % self.library, out)
+        self.assertIn("   Skill: 2", out)
+        skill_lines = (
+            self.line_count(skill_md)
+            + self.line_count(os.path.join(other_dir, "SKILL.md"))
+        )
+        self.assertIn(
+            "   SKILL.md: 2 berkas | %d baris" % skill_lines, out
+        )
+        self.assertIn("   reference/: 1 berkas | 3 baris", out)
+        self.assertIn("   evals/: 1 berkas | 1 baris", out)
+        self.assertIn(
+            "   berkas: 4 | baris: %d" % (skill_lines + 3 + 1), out
+        )
+        self.assertIn("   status: (tanpa status) 1 | trial 1", out)
+        self.assertIn("   deskripsi: rata-rata 24 karakter", out)
+        self.assertIn(
+            "   keyakinan: A 1 | B 1 | C 0 | U 0 | tanpa label 0", out
+        )
+
+        # skrip hanya membaca
+        self.assertEqual(sorted(os.listdir(self.library)), listing_before)
+        self.assertEqual(self.read(skill_md), skill_before)
+
+    # --- label keyakinan dan bagian Sumber yang tidak ada ---
+
+    def test_confidence_labels_and_missing_sumber_table(self):
+        self.write_skill(
+            "satu",
+            "Satu.",
+            status="stable",
+            sumber=[("A", "A"), ("C", "C"), ("U", "U"), ("Kosong", "-")],
+        )
+        self.write_skill("dua", "Dua kata.")
+
+        code, out = self.run_stats()
+        self.assertEqual(code, 0)
+        self.assertIn(
+            "   keyakinan: A 1 | B 0 | C 1 | U 1 | tanpa label 1", out
+        )
+        self.assertIn("   status: (tanpa status) 1 | stable 1", out)
+        self.assertIn("   deskripsi: rata-rata 7 karakter", out)
+
+    # --- berkas di luar bagian dan tanpa frontmatter ---
+
+    def test_only_skill_sections_are_counted(self):
+        skill_dir = self.write_skill(
+            "polos",
+            "",
+            extra=("catatan.txt", "a\nb\nc\nd\ne\n"),
+        )
+        with open(os.path.join(skill_dir, "SKILL.md"), "w", encoding="utf-8") as fh:
+            fh.write("# Tanpa frontmatter\n")
+        os.makedirs(os.path.join(self.library, "tanpa-skill-md"))
+        with open(
+            os.path.join(self.library, "tanpa-skill-md", "x.md"), "w",
+            encoding="utf-8",
+        ) as fh:
+            fh.write("satu\ndua\n")
+
+        code, out = self.run_stats()
+        self.assertEqual(code, 0)
+        self.assertIn("   Skill: 1", out)
+        self.assertIn("   berkas: 1 | baris: 1", out)
+        self.assertIn("   SKILL.md: 1 berkas | 1 baris", out)
+        self.assertIn("   reference/: 0 berkas | 0 baris", out)
+        self.assertIn("   evals/: 0 berkas | 0 baris", out)
+        self.assertIn("   deskripsi: rata-rata 0 karakter", out)
+        self.assertIn("   status: (tanpa status) 1", out)
+
+    # --- direktori salah dan pustaka kosong ---
+
+    def test_rejects_bad_library_and_empty_library(self):
+        missing = os.path.join(self.root, "tidak-ada")
+        err = io.StringIO()
+        with redirect_stdout(io.StringIO()), redirect_stderr(err):
+            code = library_stats.main([missing])
+        self.assertEqual(code, 2)
+        self.assertIn("bukan direktori", err.getvalue())
+
+        code, out = self.run_stats()
+        self.assertEqual(code, 0)
+        self.assertIn("tidak ada direktori berisi SKILL.md di sini", out)
 
 
 if __name__ == "__main__":
