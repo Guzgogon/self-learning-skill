@@ -13,7 +13,7 @@ import tempfile
 import types
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 
 SKILL_DIR = Path(__file__).resolve().parents[2] / "self-learning"
@@ -38,6 +38,7 @@ skill_index = load_script("skill_index")
 promote = load_script("promote")
 skill_history = load_script("skill_history")
 progress = load_script("progress")
+source_audit = load_script("source_audit")
 
 
 def run_quiet(func, *args):
@@ -1738,6 +1739,149 @@ class ProgressTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn("bisa dibaca", out)
         self.assertIn("Ringkasan: 1 catatan di 1 bulan", out)
+
+
+class SourceAuditTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.library = os.path.join(self.tmp.name, "skills")
+        os.makedirs(self.library)
+
+    def today(self):
+        return date.today().isoformat()
+
+    def days_ago(self, days):
+        return (date.today() - timedelta(days=days)).isoformat()
+
+    def write_skill(self, name, rows, header="| Klaim | Sumber | Tanggal | Versi | Keyakinan |"):
+        path = os.path.join(self.library, name, "SKILL.md")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        lines = [
+            "---", "name: %s" % name,
+            "description: Mengolah X. Gunakan saat X.", "---", "",
+            "# %s" % name.title(), "",
+        ]
+        if rows is not None:
+            lines += ["## Sumber", "", header, "|---|---|---|---|---|"]
+            lines += list(rows)
+            lines += [""]
+        lines += ["Status: trial", ""]
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write("\n".join(lines))
+
+    def run_audit(self, *extra):
+        return run_quiet(source_audit.main, [self.library] + list(extra))
+
+    def test_flags_u_missing_and_stale_rows(self):
+        self.write_skill(
+            "contoh-skill",
+            [
+                "| Klaim U | https://docs.example/u | %s | 1.0 | U |" % self.today(),
+                "| Klaim tanpa sumber | - | %s | 1.0 | B |" % self.today(),
+                "| Klaim tanpa tanggal | https://docs.example/t | - | 1.0 | B |",
+                "| Klaim lama | https://docs.example/lama | %s | 1.0 | B |" % self.days_ago(200),
+                "| Klaim segar | https://docs.example/segar | %s | 1.0 | A |" % self.days_ago(10),
+                "| Klaim probe lama | python -c 'print(1)' | %s | - | A |" % self.days_ago(200),
+            ],
+        )
+        code, out = self.run_audit()
+        self.assertEqual(code, 0)
+        self.assertIn("[U] Klaim U", out)
+        self.assertIn("[tanpa sumber] Klaim tanpa sumber", out)
+        self.assertIn("[tanpa tanggal] Klaim tanpa tanggal", out)
+        self.assertIn("[kedaluwarsa (200 hari)] Klaim lama", out)
+        self.assertIn("[kedaluwarsa (200 hari)] Klaim probe lama", out)
+        self.assertNotIn("Klaim segar", out)
+        self.assertIn(
+            "usulan: buka ulang https://docs.example/lama lalu perbarui tanggal dan versi", out
+        )
+        self.assertIn("usulan: jalankan ulang probe: python -c 'print(1)'", out)
+        self.assertIn("sumber: - | tanggal: %s | keyakinan: B" % self.today(), out)
+        self.assertIn(
+            "Skill: 1 | baris: 6 | ditandai: 5 | U: 1 | tanpa sumber: 1 | "
+            "tanpa tanggal: 1 | kedaluwarsa: 2",
+            out,
+        )
+
+    def test_u_row_suggests_finding_a_source(self):
+        self.write_skill(
+            "contoh-skill",
+            ["| Klaim belum terbukti | - | %s | 1.0 | U |" % self.today()],
+        )
+        code, out = self.run_audit()
+        self.assertEqual(code, 0)
+        self.assertIn("[U, tanpa sumber] Klaim belum terbukti", out)
+        self.assertIn('belum ada sumber: cari URL sumber primer untuk klaim "Klaim belum terbukti"', out)
+
+    def test_placeholder_row_counts_as_missing(self):
+        self.write_skill(
+            "contoh-skill",
+            ["| <klaim> | <URL/sumber primer> | <YYYY-MM-DD> | <versi> | <A/B/C/U> |"],
+        )
+        code, out = self.run_audit()
+        self.assertEqual(code, 0)
+        self.assertIn("[tanpa sumber, tanpa tanggal]", out)
+        self.assertIn(
+            "Skill: 1 | baris: 1 | ditandai: 1 | U: 0 | tanpa sumber: 1 | "
+            "tanpa tanggal: 1 | kedaluwarsa: 0",
+            out,
+        )
+
+    def test_max_age_threshold(self):
+        self.write_skill(
+            "contoh-skill",
+            ["| Klaim sedang | https://docs.example/s | %s | 1.0 | B |" % self.days_ago(100)],
+        )
+        code, out = self.run_audit()
+        self.assertEqual(code, 0)
+        self.assertIn("kedaluwarsa (100 hari)", out)
+        self.assertIn("ditandai: 1", out)
+
+        code, out = self.run_audit("--max-age", "200")
+        self.assertEqual(code, 0)
+        self.assertNotIn("kedaluwarsa (100 hari)", out)
+        self.assertIn("baris: 1 | ditandai: 0", out)
+
+    def test_skill_without_sumber_section_is_noted(self):
+        self.write_skill("polos", None)
+        code, out = self.run_audit()
+        self.assertEqual(code, 0)
+        self.assertIn("== polos", out)
+        self.assertIn("(bagian '## Sumber' tidak ada)", out)
+        self.assertIn("Skill: 1 | baris: 0 | ditandai: 0", out)
+
+    def test_empty_sumber_table_is_noted(self):
+        self.write_skill("kosong", [])
+        code, out = self.run_audit()
+        self.assertEqual(code, 0)
+        self.assertIn("(tabel '## Sumber' kosong)", out)
+        self.assertIn("Skill: 1 | baris: 0 | ditandai: 0", out)
+
+    def test_library_scan_skips_non_skill_entries(self):
+        self.write_skill(
+            "contoh-skill",
+            ["| Klaim segar | https://docs.example/x | %s | 1.0 | B |" % self.today()],
+        )
+        os.makedirs(os.path.join(self.library, "tanpa-skill-md"))
+        with open(os.path.join(self.library, "catatan.txt"), "w", encoding="utf-8") as fh:
+            fh.write("bukan skill\n")
+        code, out = self.run_audit()
+        self.assertEqual(code, 0)
+        self.assertIn("== contoh-skill", out)
+        self.assertNotIn("tanpa-skill-md", out)
+        self.assertIn("Skill: 1 | baris: 1 | ditandai: 0", out)
+
+    def test_empty_library_and_invalid_directory(self):
+        code, out = self.run_audit()
+        self.assertEqual(code, 0)
+        self.assertIn("tidak ada direktori berisi SKILL.md", out)
+
+        code, _ = run_quiet(source_audit.main, [os.path.join(self.tmp.name, "tidak-ada")])
+        self.assertEqual(code, 2)
+
+        code, _ = self.run_audit("--max-age", "-1")
+        self.assertEqual(code, 2)
 
 
 if __name__ == "__main__":

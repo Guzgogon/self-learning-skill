@@ -32,11 +32,12 @@ self-learning/
 │   ├── promote.py              # gerbang promosi: cek syarat, naikkan Status, catat ledger
 │   ├── skill_history.py        # potret Skill sebelum patch, daftar, pulihkan
 │   ├── progress.py             # rekap kemajuan belajar per bulan dari ledger
+│   ├── source_audit.py         # audit tabel ## Sumber: U, tanpa sumber/tanggal, kedaluwarsa
 │   ├── ledger.py               # riwayat belajar + audit
 │   └── memory.py               # fakta jangka panjang: simpan, cari, ekspor
 └── evals/
     ├── evals.json              # evaluasi untuk Skill ini sendiri
-    └── tests/test_scripts.py   # unit test untuk kesepuluh skrip
+    └── tests/test_scripts.py   # unit test untuk kesebelas skrip
 
 .github/workflows/test.yml      # jalankan validator + unit test di CI
 
@@ -120,6 +121,7 @@ Kalau agent Anda bukan Claude Code tapi memakai format Agent Skills (API `contai
 | Potret Skill sebelum patch | `python scripts/skill_history.py snapshot <dir-skill> --note "sebelum patch"` |
 | Pulihkan Skill dari potret | `python scripts/skill_history.py restore <dir-skill> <id>` |
 | Lihat rekap kemajuan bulan ini | `python scripts/progress.py --month 2026-12` |
+| Audit sumber Skill yang kedaluwarsa | `python scripts/source_audit.py ~/.claude/skills` |
 | Simpan satu fakta | `python scripts/memory.py remember --id <id> --statement "..." --confidence B --source <probe>` |
 | Cari fakta yang boleh dipakai | `python scripts/memory.py recall --query <kata>` |
 | Ekspor memori untuk vector store | `python scripts/memory.py export --out memory-export.jsonl` |
