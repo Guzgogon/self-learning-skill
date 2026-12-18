@@ -182,7 +182,7 @@ def replace_section(text, prefixes, body_lines):
         return text
     end = len(lines)
     for index in range(start, len(lines)):
-        if lines[index].startswith("## "):
+        if lines[index].startswith("#") or lines[index].strip().startswith("Status:"):
             end = index
             break
     tail = [""] if end < len(lines) else []
