@@ -30,11 +30,12 @@ self-learning/
 │   ├── distill.py              # saring catatan sesi / daftar perintah jadi draf SKILL.md
 │   ├── skill_index.py          # indeks pustaka + penanda pasangan Skill yang mirip
 │   ├── promote.py              # gerbang promosi: cek syarat, naikkan Status, catat ledger
+│   ├── skill_history.py        # potret Skill sebelum patch, daftar, pulihkan
 │   ├── ledger.py               # riwayat belajar + audit
 │   └── memory.py               # fakta jangka panjang: simpan, cari, ekspor
 └── evals/
     ├── evals.json              # evaluasi untuk Skill ini sendiri
-    └── tests/test_scripts.py   # unit test untuk kedelapan skrip
+    └── tests/test_scripts.py   # unit test untuk kesembilan skrip
 
 .github/workflows/test.yml      # jalankan validator + unit test di CI
 
@@ -115,6 +116,8 @@ Kalau agent Anda bukan Claude Code tapi memakai format Agent Skills (API `contai
 | Audit kesehatan pustaka Skill | `python scripts/ledger.py audit --skills-dir ~/.claude/skills` |
 | Cari Skill yang deskripsinya tumpang tindih | `python scripts/skill_index.py ~/.claude/skills` |
 | Naikkan status Skill setelah lolos gerbang | `python scripts/promote.py <dir-skill>` |
+| Potret Skill sebelum patch | `python scripts/skill_history.py snapshot <dir-skill> --note "sebelum patch"` |
+| Pulihkan Skill dari potret | `python scripts/skill_history.py restore <dir-skill> <id>` |
 | Simpan satu fakta | `python scripts/memory.py remember --id <id> --statement "..." --confidence B --source <probe>` |
 | Cari fakta yang boleh dipakai | `python scripts/memory.py recall --query <kata>` |
 | Ekspor memori untuk vector store | `python scripts/memory.py export --out memory-export.jsonl` |

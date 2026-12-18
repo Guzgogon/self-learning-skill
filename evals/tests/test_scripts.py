@@ -36,6 +36,7 @@ memory = load_script("memory")
 distill = load_script("distill")
 skill_index = load_script("skill_index")
 promote = load_script("promote")
+skill_history = load_script("skill_history")
 
 
 def run_quiet(func, *args):
@@ -1459,6 +1460,163 @@ class PromoteTests(unittest.TestCase):
         self.assertIsNone(promote.sumber_rows("# Tanpa bagian sumber\n"))
         _, none_filled = promote.filled_sumber_rows("# Tanpa bagian sumber\n")
         self.assertEqual(none_filled, [])
+
+
+class SkillHistoryTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = self.tmp.name
+        self.snapshots = os.path.join(self.root, "snapshots")
+        self.skill_dir = os.path.join(self.root, "skills", "contoh-skill")
+        os.makedirs(os.path.join(self.skill_dir, "reference"))
+        os.makedirs(os.path.join(self.skill_dir, "evals"))
+        self.write("SKILL.md", "---\nname: contoh-skill\n---\n\n# Versi satu\n")
+        self.write("reference/kuirk.md", "isi referensi satu\n")
+        self.write("evals/evals.json", "[]\n")
+        self.write("catatan.txt", "bukan bagian Skill\n")
+
+    def write(self, rel, text):
+        path = os.path.join(self.skill_dir, rel)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(text)
+
+    def read(self, rel):
+        with open(os.path.join(self.skill_dir, rel), encoding="utf-8") as fh:
+            return fh.read()
+
+    def run_history(self, *argv):
+        return run_quiet(skill_history.main, ["--snapshots", self.snapshots] + list(argv))
+
+    def snapshot(self, note=None):
+        argv = ["snapshot", self.skill_dir]
+        if note:
+            argv += ["--note", note]
+        return self.run_history(*argv)
+
+    def metas(self):
+        return skill_history.list_snapshots(self.snapshots, "contoh-skill")
+
+    def meta_id(self, note):
+        for meta in self.metas():
+            if meta["note"] == note:
+                return meta["id"]
+        self.fail("potret dengan catatan %r tidak ditemukan" % note)
+
+    # --- potret ---
+
+    def test_snapshot_copies_skill_reference_and_evals(self):
+        code, out = self.snapshot("sebelum patch timeout")
+        self.assertEqual(code, 0)
+        self.assertIn("Potret dibuat: contoh-skill", out)
+        self.assertIn("sebelum patch timeout", out)
+
+        metas = self.metas()
+        self.assertEqual(len(metas), 1)
+        meta = metas[0]
+        self.assertEqual(meta["skill"], "contoh-skill")
+        self.assertEqual(meta["note"], "sebelum patch timeout")
+        self.assertEqual(sorted(meta["items"]), ["SKILL.md", "evals", "reference"])
+        self.assertEqual(
+            sorted(meta["files"]),
+            ["SKILL.md", "evals/evals.json", "reference/kuirk.md"],
+        )
+
+        snap_dir = os.path.join(self.snapshots, "contoh-skill", meta["id"])
+        self.assertTrue(os.path.isfile(os.path.join(snap_dir, "SKILL.md")))
+        self.assertTrue(os.path.isfile(os.path.join(snap_dir, "reference", "kuirk.md")))
+        self.assertTrue(os.path.isfile(os.path.join(snap_dir, "evals", "evals.json")))
+        self.assertFalse(
+            os.path.exists(os.path.join(snap_dir, "catatan.txt")),
+            "berkas di luar SKILL.md/reference/evals/ tidak ikut dipotret",
+        )
+        self.assertTrue(os.path.isfile(os.path.join(snap_dir, "meta.json")))
+
+    def test_snapshot_without_note_has_empty_note(self):
+        code, out = self.snapshot()
+        self.assertEqual(code, 0)
+        meta = self.metas()[0]
+        self.assertEqual(meta["note"], "")
+        self.assertNotIn("catatan:", out)
+
+    def test_two_snapshots_get_distinct_ids(self):
+        self.assertEqual(self.snapshot("pertama")[0], 0)
+        self.assertEqual(self.snapshot("kedua")[0], 0)
+        metas = self.metas()
+        self.assertEqual(len(metas), 2)
+        self.assertEqual(len({meta["id"] for meta in metas}), 2)
+
+    def test_snapshot_rejects_missing_skill(self):
+        code, _ = self.run_history("snapshot", os.path.join(self.root, "tidak-ada"))
+        self.assertEqual(code, 2)
+        kosong = os.path.join(self.root, "kotak")
+        os.makedirs(kosong)
+        code, _ = self.run_history("snapshot", kosong)
+        self.assertEqual(code, 2)
+
+    # --- daftar ---
+
+    def test_list_shows_time_and_note(self):
+        self.snapshot("sebelum patch")
+        code, out = self.run_history("list", self.skill_dir)
+        self.assertEqual(code, 0)
+        self.assertIn("== Potret contoh-skill (1)", out)
+        self.assertIn("sebelum patch", out)
+        meta = self.metas()[0]
+        self.assertIn(meta["id"], out)
+        self.assertIn(meta["created"], out)
+        self.assertIn("berkas: SKILL.md, reference/kuirk.md, evals/evals.json", out)
+
+    def test_list_without_snapshots(self):
+        code, out = self.run_history("list", self.skill_dir)
+        self.assertEqual(code, 0)
+        self.assertIn("Belum ada potret", out)
+
+    # --- pemulihan ---
+
+    def test_restore_rolls_back_patch_and_keeps_other_snapshots(self):
+        self.assertEqual(self.snapshot("versi satu")[0], 0)
+        self.write("SKILL.md", "---\nname: contoh-skill\n---\n\n# Versi dua\n")
+        self.write("evals/baru.json", "[]\n")
+        self.assertEqual(self.snapshot("versi dua")[0], 0)
+
+        first_id = self.meta_id("versi satu")
+        second_id = self.meta_id("versi dua")
+
+        code, out = self.run_history("restore", self.skill_dir, first_id)
+        self.assertEqual(code, 0)
+        self.assertIn("Dipulihkan: contoh-skill dari potret [%s]" % first_id, out)
+        self.assertIn("# Versi satu", self.read("SKILL.md"))
+        self.assertEqual(self.read("evals/evals.json"), "[]\n")
+        self.assertFalse(os.path.exists(os.path.join(self.skill_dir, "evals", "baru.json")))
+        self.assertTrue(os.path.isfile(os.path.join(self.skill_dir, "catatan.txt")))
+
+        second_dir = os.path.join(self.snapshots, "contoh-skill", second_id)
+        with open(os.path.join(second_dir, "SKILL.md"), encoding="utf-8") as fh:
+            self.assertIn("# Versi dua", fh.read())
+        self.assertTrue(os.path.isfile(os.path.join(second_dir, "evals", "baru.json")))
+        self.assertFalse(os.path.exists(os.path.join(second_dir, "evals", "hilang.json")))
+
+    def test_restore_removes_items_absent_from_snapshot(self):
+        os.remove(os.path.join(self.skill_dir, "reference", "kuirk.md"))
+        os.rmdir(os.path.join(self.skill_dir, "reference"))
+        self.assertEqual(self.snapshot("tanpa referensi")[0], 0)
+        self.write("reference/baru.md", "ditambah setelah potret\n")
+
+        code, out = self.run_history("restore", self.skill_dir, self.meta_id("tanpa referensi"))
+        self.assertEqual(code, 0)
+        self.assertIn("item: SKILL.md, evals", out)
+        self.assertFalse(os.path.exists(os.path.join(self.skill_dir, "reference")))
+        self.assertTrue(os.path.isfile(os.path.join(self.skill_dir, "evals", "evals.json")))
+
+    def test_restore_unknown_id(self):
+        self.assertEqual(self.snapshot("versi satu")[0], 0)
+        code, _ = self.run_history("restore", self.skill_dir, "tidak-ada")
+        self.assertEqual(code, 2)
+
+        code, _ = self.run_history("restore", os.path.join(self.root, "tidak-ada"), "x")
+        self.assertEqual(code, 2)
 
 
 if __name__ == "__main__":
