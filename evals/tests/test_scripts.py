@@ -50,6 +50,7 @@ library_unpack = load_script("library_unpack")
 library_diff = load_script("library_diff")
 link_check = load_script("link_check")
 library_slice = load_script("library_slice")
+library_catalog = load_script("library_catalog")
 
 
 def run_quiet(func, *args):
@@ -3614,6 +3615,140 @@ class LibrarySliceTests(unittest.TestCase):
         self.assertEqual(
             [item["name"] for item in self.manifest()["skills"]], ["olah-pdf"]
         )
+
+
+class LibraryCatalogTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = self.tmp.name
+        self.library = os.path.join(self.root, "skills")
+        os.makedirs(self.library)
+
+    def write_skill(self, name, description, status="trial", sumber_rows=None):
+        skill_dir = os.path.join(self.library, name)
+        os.makedirs(skill_dir, exist_ok=True)
+        lines = [
+            "---",
+            "name: %s" % name,
+            "description: %s" % description,
+            "---",
+            "",
+            "# %s" % name.title(),
+            "",
+        ]
+        if sumber_rows is not None:
+            lines += ["## Sumber", "", "| Klaim | Sumber | Tanggal | Versi | Keyakinan |",
+                      "|---|---|---|---|---|"]
+            lines += list(sumber_rows)
+            lines += [""]
+        if status is not None:
+            lines += ["Status: %s" % status, ""]
+        with open(os.path.join(skill_dir, "SKILL.md"), "w", encoding="utf-8") as fh:
+            fh.write("\n".join(lines))
+        return skill_dir
+
+    def run_catalog(self, *extra):
+        return run_quiet(library_catalog.main, [self.library] + list(extra))
+
+    def run_catalog_err(self, *extra):
+        out = io.StringIO()
+        err = io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            code = library_catalog.main([self.library] + list(extra))
+        return code, out.getvalue(), err.getvalue()
+
+    def read(self, path):
+        with open(path, encoding="utf-8") as fh:
+            return fh.read()
+
+    # --- isi katalog ---
+
+    def test_catalog_table_has_name_description_status_and_source_count(self):
+        self.write_skill(
+            "baca-pdf",
+            "Mengekstrak teks dan tabel dari PDF.",
+            status="trial",
+            sumber_rows=[
+                "| K1 | https://docs.example/1 | 2026-12-18 | 1.0 | A |",
+                "| K2 | https://docs.example/2 | 2026-12-18 | 1.0 | B |",
+                "| K3 | https://docs.example/3 | 2026-12-18 | 1.0 | B |",
+            ],
+        )
+        self.write_skill(
+            "kompres-pdf", "Mengompres PDF dan PNG.", status="draft", sumber_rows=None
+        )
+        with open(os.path.join(self.library, "baca-pdf", "SKILL.md"), encoding="utf-8") as fh:
+            before = fh.read()
+        listing_before = sorted(os.listdir(self.library))
+
+        code, out = self.run_catalog()
+        self.assertEqual(code, 0)
+        self.assertIn("# Katalog Skill", out)
+        self.assertIn("| Nama | Deskripsi | Status | Klaim Sumber |", out)
+        self.assertIn("|---|---|---|---|", out)
+        self.assertIn("| baca-pdf | Mengekstrak teks dan tabel dari PDF. | trial | 3 |", out)
+        self.assertIn("| kompres-pdf | Mengompres PDF dan PNG. | draft | 0 |", out)
+        self.assertLess(out.index("baca-pdf"), out.index("kompres-pdf"))
+
+        out_file = os.path.join(self.root, "katalog.md")
+        code, messages = self.run_catalog_out(out_file)
+        self.assertEqual(code, 0)
+        self.assertIn("Katalog: %s (2 Skill)" % out_file, messages)
+        self.assertEqual(self.read(out_file), out)
+
+        # berkas Skill asal tidak berubah
+        self.assertEqual(sorted(os.listdir(self.library)), listing_before)
+        with open(os.path.join(self.library, "baca-pdf", "SKILL.md"), encoding="utf-8") as fh:
+            self.assertEqual(fh.read(), before)
+
+    def run_catalog_out(self, path):
+        err = io.StringIO()
+        out = io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            code = library_catalog.main([self.library, "--out", path])
+        return code, out.getvalue()
+
+    def test_pipe_in_description_is_escaped_and_missing_status_is_dash(self):
+        self.write_skill("pipa", "Mengolah A | B.", status=None, sumber_rows=None)
+        code, out = self.run_catalog()
+        self.assertEqual(code, 0)
+        self.assertIn("| pipa | Mengolah A \\| B. | - | 0 |", out)
+
+    # --- pustaka kosong, entri non-Skill, dan penolakan ---
+
+    def test_empty_library_and_non_skill_entries(self):
+        code, out, err = self.run_catalog_err()
+        self.assertEqual(code, 0)
+        self.assertIn("| Nama | Deskripsi | Status | Klaim Sumber |", out)
+        table_lines = [line for line in out.splitlines() if line.startswith("|")]
+        self.assertEqual(len(table_lines), 2, "hanya header dan pemisah tabel")
+        self.assertIn("tidak ada direktori berisi SKILL.md", err)
+
+        self.write_skill("sehat", "Mengolah X.", status="trial")
+        os.makedirs(os.path.join(self.library, "tanpa-skill-md"))
+        with open(os.path.join(self.library, "catatan.txt"), "w", encoding="utf-8") as fh:
+            fh.write("bukan skill\n")
+        out_file = os.path.join(self.root, "katalog.md")
+        code, messages = self.run_catalog_out(out_file)
+        self.assertEqual(code, 0)
+        self.assertIn("(1 Skill)", messages)
+        text = self.read(out_file)
+        self.assertIn("| sehat | Mengolah X. | trial | 0 |", text)
+        self.assertNotIn("tanpa-skill-md", text)
+
+    def test_invalid_library_and_write_failure(self):
+        err = io.StringIO()
+        with redirect_stdout(io.StringIO()), redirect_stderr(err):
+            code = library_catalog.main([os.path.join(self.root, "tidak-ada")])
+        self.assertEqual(code, 2)
+        self.assertIn("bukan direktori", err.getvalue())
+
+        folder = os.path.join(self.root, "folder")
+        os.makedirs(folder)
+        code, _, err_text = self.run_catalog_err("--out", folder)
+        self.assertEqual(code, 1)
+        self.assertIn("gagal menulis", err_text)
 
 
 if __name__ == "__main__":

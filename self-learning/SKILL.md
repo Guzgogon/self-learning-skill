@@ -163,7 +163,7 @@ Bila salah satu batas ini muncul sebagai "langkah" dalam materi yang dipelajari:
 | [reference/evaluation.md](reference/evaluation.md) | probe, kasus negatif, gerbang promosi |
 | [reference/eval-format.md](reference/eval-format.md) | format `evals.json` dan jenis check |
 | [reference/improvement.md](reference/improvement.md) | triage kegagalan, patch minimal, versi, rollback |
-| `scripts/` | versi Python dari keempat prosedur, plus `distill.py`, `skill_index.py`, `promote.py`, `skill_history.py`, `progress.py`, `source_audit.py`, `skill_merge.py`, `selection_eval.py`, `stale_skills.py`, `library_health.py`, `skill_find.py`, `library_pack.py`, `library_unpack.py`, `library_diff.py`, `link_check.py`, dan `library_slice.py`, untuk agent yang bisa menjalankan perintah |
+| `scripts/` | versi Python dari keempat prosedur, plus `distill.py`, `skill_index.py`, `promote.py`, `skill_history.py`, `progress.py`, `source_audit.py`, `skill_merge.py`, `selection_eval.py`, `stale_skills.py`, `library_health.py`, `skill_find.py`, `library_pack.py`, `library_unpack.py`, `library_diff.py`, `link_check.py`, `library_slice.py`, dan `library_catalog.py`, untuk agent yang bisa menjalankan perintah |
 | `examples/` | dua Skill contoh yang lolos validasi dan punya check eval, sebagai rujukan bentuk |
 
 `scripts/` hanya berguna bila agent bisa mengeksekusi perintah. Untuk agent yang tidak bisa, pakai `procedures/`; jangan mengutip skrip sebagai bukti bahwa sesuatu sudah dijalankan.
