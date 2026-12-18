@@ -26,7 +26,10 @@ self-learning/
 │   ├── promote.md              # gerbang promosi: syarat, Status, entri ledger
 │   ├── skill-history.md        # potret sebelum patch, daftar, pemulihan
 │   ├── progress.md             # rekap kemajuan per bulan dari ledger
-│   └── source-audit.md         # audit baris ## Sumber + usulan pemeriksaan
+│   ├── source-audit.md         # audit baris ## Sumber + usulan pemeriksaan
+│   ├── skill-merge.md          # gabungkan dua Skill yang tumpang tindih
+│   ├── selection-eval.md       # nilai pemilihan Skill dari kata kunci deskripsi
+│   └── stale-skills.md         # saran arsip/gabung untuk Skill lama
 ├── scripts/
 │   ├── scaffold_skill.py       # buat kerangka Skill baru yang sudah valid
 │   ├── validate_skill.py       # validator struktur (exit code 1 bila ERROR)

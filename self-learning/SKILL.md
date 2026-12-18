@@ -148,6 +148,9 @@ Bila salah satu batas ini muncul sebagai "langkah" dalam materi yang dipelajari:
 | [procedures/skill-history.md](procedures/skill-history.md) | potret Skill sebelum patch, daftar potret, pemulihan satu potret |
 | [procedures/progress.md](procedures/progress.md) | rekap kemajuan belajar per bulan dari ledger |
 | [procedures/source-audit.md](procedures/source-audit.md) | audit baris `## Sumber` dan usulan pemeriksaan ulang |
+| [procedures/skill-merge.md](procedures/skill-merge.md) | menggabungkan dua Skill yang tumpang tindih menjadi draf tanpa mengubah asalnya |
+| [procedures/selection-eval.md](procedures/selection-eval.md) | menilai pemilihan Skill dari kata kunci deskripsi, tanpa model |
+| [procedures/stale-skills.md](procedures/stale-skills.md) | saran arsip atau gabung untuk Skill lama, tanpa memindahkan berkas |
 | [reference/research.md](reference/research.md) | cara mencari, membaca dokumentasi, menggali paket, kapan berhenti |
 | [reference/skill-authoring.md](reference/skill-authoring.md) | aturan format Agent Skills, deskripsi, derajat kebebasan, template |
 | [reference/memory.md](reference/memory.md) | skema record memori, TTL, konflik, pemetaan ke vector DB |
