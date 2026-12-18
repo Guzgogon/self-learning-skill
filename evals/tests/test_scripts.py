@@ -43,6 +43,7 @@ skill_merge = load_script("skill_merge")
 selection_eval = load_script("selection_eval")
 stale_skills = load_script("stale_skills")
 library_health = load_script("library_health")
+skill_find = load_script("skill_find")
 
 
 def run_quiet(func, *args):
@@ -2662,6 +2663,95 @@ class LibraryHealthTests(unittest.TestCase):
         self.assertIn("== skill-sehat", out)
         self.assertNotIn("tanpa-skill-md", out)
         self.assertIn("Skill: 1 |", out)
+
+
+class SkillFindTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.library = os.path.join(self.tmp.name, "skills")
+        os.makedirs(self.library)
+
+    def write_skill(self, name, description):
+        skill_dir = os.path.join(self.library, name)
+        os.makedirs(skill_dir, exist_ok=True)
+        with open(os.path.join(skill_dir, "SKILL.md"), "w", encoding="utf-8") as fh:
+            fh.write(
+                "---\nname: %s\ndescription: %s\n---\n\n# %s\n" % (
+                    name, description, name.title(),
+                )
+            )
+        return os.path.join(skill_dir, "SKILL.md")
+
+    def run_find(self, query, *extra):
+        return run_quiet(skill_find.main, [self.library, query] + list(extra))
+
+    def test_single_best_match_shows_name_score_and_location(self):
+        path = self.write_skill(
+            "baca-pdf",
+            "Mengekstrak teks dan tabel dari PDF. Gunakan saat menangani berkas PDF.",
+        )
+        self.write_skill(
+            "kompres-gambar",
+            "Mengompres gambar PNG dan JPEG. Gunakan saat gambar terlalu besar.",
+        )
+        code, out = self.run_find("Tolong ekstrak teks dari PDF ini.")
+        self.assertEqual(code, 0)
+        self.assertIn("1. [0.29] baca-pdf", out)
+        self.assertIn("lokasi: %s" % path, out)
+        self.assertNotIn("kompres-gambar", out)
+        self.assertIn("Skill: 2 | cocok: 1 | ditampilkan: 1", out)
+
+    def test_matches_are_ranked_and_limit_applies(self):
+        first = self.write_skill("baca-pdf", "Mengekstrak teks dan tabel dari PDF.")
+        second = self.write_skill("olah-pdf", "Menggabungkan halaman dan mengisi formulir PDF.")
+        self.write_skill("kompres-gambar", "Mengompres gambar PNG.")
+
+        code, out = self.run_find("ekstrak teks tabel PDF")
+        self.assertEqual(code, 0)
+        self.assertIn("1. [0.50] baca-pdf", out)
+        self.assertIn("2. [0.11] olah-pdf", out)
+        self.assertLess(out.index("baca-pdf"), out.index("olah-pdf"))
+        self.assertIn("lokasi: %s" % first, out)
+        self.assertIn("lokasi: %s" % second, out)
+        self.assertIn("Skill: 3 | cocok: 2 | ditampilkan: 2", out)
+
+        code, out = self.run_find("ekstrak teks tabel PDF", "--limit", "1")
+        self.assertEqual(code, 0)
+        self.assertIn("1. [0.50] baca-pdf", out)
+        self.assertNotIn("olah-pdf", out)
+        self.assertIn("Skill: 3 | cocok: 2 | ditampilkan: 1", out)
+
+    def test_query_without_keyword_match(self):
+        self.write_skill("baca-pdf", "Mengekstrak teks dari PDF.")
+        code, out = self.run_find("Berapa harga tiket kereta besok?")
+        self.assertEqual(code, 0)
+        self.assertIn("tidak ada Skill yang cocok dengan kata kunci query", out)
+        self.assertIn("Skill: 1 | cocok: 0 | ditampilkan: 0", out)
+
+    def test_script_only_reads_files(self):
+        path = self.write_skill("baca-pdf", "Mengekstrak teks dari PDF.")
+        with open(path, encoding="utf-8") as fh:
+            before = fh.read()
+        listing = sorted(os.listdir(self.library))
+        code, _ = self.run_find("ekstrak teks PDF")
+        self.assertEqual(code, 0)
+        with open(path, encoding="utf-8") as fh:
+            self.assertEqual(fh.read(), before)
+        self.assertEqual(sorted(os.listdir(self.library)), listing)
+
+    def test_empty_library_and_invalid_arguments(self):
+        code, out = self.run_find("ekstrak teks PDF")
+        self.assertEqual(code, 0)
+        self.assertIn("tidak ada direktori berisi SKILL.md", out)
+
+        self.write_skill("baca-pdf", "Mengekstrak teks dari PDF.")
+        code, _ = run_quiet(skill_find.main, [os.path.join(self.tmp.name, "tidak-ada"), "x"])
+        self.assertEqual(code, 2)
+        code, _ = self.run_find("   ")
+        self.assertEqual(code, 2)
+        code, _ = self.run_find("ekstrak teks PDF", "--limit", "0")
+        self.assertEqual(code, 2)
 
 
 if __name__ == "__main__":

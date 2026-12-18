@@ -44,11 +44,12 @@ self-learning/
 │   ├── selection_eval.py       # uji pemilihan Skill dari deskripsi, tanpa model
 │   ├── stale_skills.py         # saran arsip/gabung untuk Skill yang lama, hanya membaca
 │   ├── library_health.py       # papan kesehatan pustaka: semua pemeriksaan, hanya membaca
+│   ├── skill_find.py           # cari Skill paling cocok untuk satu query, hanya membaca
 │   ├── ledger.py               # riwayat belajar + audit
 │   └── memory.py               # fakta jangka panjang: simpan, cari, ekspor
 └── evals/
     ├── evals.json              # evaluasi untuk Skill ini sendiri
-    └── tests/test_scripts.py   # unit test untuk kelima belas skrip
+    └── tests/test_scripts.py   # unit test untuk keenam belas skrip
 
 .github/workflows/test.yml      # jalankan validator + unit test di CI
 
@@ -137,6 +138,7 @@ Kalau agent Anda bukan Claude Code tapi memakai format Agent Skills (API `contai
 | Uji pemilihan Skill dari deskripsi | `python scripts/selection_eval.py ~/.claude/skills` |
 | Saran pengarsipan Skill lama | `python scripts/stale_skills.py ~/.claude/skills` |
 | Papan kesehatan satu pustaka | `python scripts/library_health.py ~/.claude/skills` |
+| Cari Skill yang cocok untuk satu pertanyaan | `python scripts/skill_find.py ~/.claude/skills "ekstrak teks dari PDF"` |
 | Simpan satu fakta | `python scripts/memory.py remember --id <id> --statement "..." --confidence B --source <probe>` |
 | Cari fakta yang boleh dipakai | `python scripts/memory.py recall --query <kata>` |
 | Ekspor memori untuk vector store | `python scripts/memory.py export --out memory-export.jsonl` |
