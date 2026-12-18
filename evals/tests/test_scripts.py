@@ -33,6 +33,7 @@ ledger = load_script("ledger")
 run_evals = load_script("run_evals")
 memory = load_script("memory")
 distill = load_script("distill")
+skill_index = load_script("skill_index")
 
 
 def run_quiet(func, *args):
@@ -1039,6 +1040,171 @@ class DistillTests(unittest.TestCase):
         code, _ = self.run_distill()
         self.assertEqual(code, 0)
         self.assertIn("| error 403 | token kedaluwarsa | muat ulang token |", self.read_skill())
+
+
+class SkillIndexTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.library = os.path.join(self.tmp.name, "skills")
+        os.makedirs(self.library)
+
+    def write_skill(self, folder, name=None, description=""):
+        path = os.path.join(self.library, folder, "SKILL.md")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        text = "---\nname: %s\ndescription: %s\n---\n\n# %s\n" % (
+            name or folder,
+            description,
+            folder.title(),
+        )
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(text)
+
+    def run_index(self, *extra):
+        return run_quiet(skill_index.main, [self.library] + list(extra))
+
+    def write_sample_library(self):
+        self.write_skill(
+            "memproses-pdf",
+            description=(
+                "Mengekstrak teks dan tabel dari PDF, mengisi formulir, menggabungkan dokumen. "
+                "Gunakan saat menangani berkas PDF atau saat user menyebut PDF, formulir, "
+                "atau ekstraksi dokumen."
+            ),
+        )
+        self.write_skill(
+            "mengolah-pdf",
+            description=(
+                "Mengekstrak teks dan tabel dari PDF, mengisi formulir, menggabungkan halaman. "
+                "Gunakan saat menangani berkas PDF atau saat user menyebut PDF, formulir, "
+                "atau ekstraksi dokumen."
+            ),
+        )
+        self.write_skill(
+            "membaca-email",
+            description=(
+                "Membaca kotak masuk Gmail, menyaring pesan, dan menandai email penting. "
+                "Gunakan saat user menyebut email, kotak masuk, atau Gmail."
+            ),
+        )
+        self.write_skill(
+            "mengirim-email",
+            description=(
+                "Mengirim email lewat Gmail dengan lampiran dan jadwal kirim. "
+                "Gunakan saat user menyebut pesan, email, kotak masuk, atau Gmail."
+            ),
+        )
+        self.write_skill(
+            "kompres-pdf",
+            description=(
+                "Mengompres PDF ke ukuran kecil. Gunakan saat berkas terlalu besar."
+            ),
+        )
+
+    # --- tabel dan pembacaan ---
+
+    def test_table_lists_names_and_descriptions(self):
+        self.write_sample_library()
+        code, out = self.run_index()
+        self.assertEqual(code, 0)
+        self.assertIn("NAMA", out)
+        self.assertIn("DESKRIPSI", out)
+        self.assertIn("memproses-pdf", out)
+        self.assertIn("Mengekstrak teks dan tabel dari PDF", out)
+        self.assertIn("kompres-pdf", out)
+        self.assertIn("Skill: 5", out)
+
+    def test_reads_only_directories_with_skill_md(self):
+        self.write_sample_library()
+        os.makedirs(os.path.join(self.library, "kosong"))
+        with open(os.path.join(self.library, "catatan.txt"), "w", encoding="utf-8") as fh:
+            fh.write("bukan skill\n")
+        skills = skill_index.read_skills(self.library)
+        self.assertEqual(
+            sorted(skill["name"] for skill in skills),
+            ["kompres-pdf", "membaca-email", "memproses-pdf", "mengirim-email", "mengolah-pdf"],
+        )
+
+    def test_skill_without_frontmatter_uses_folder_name(self):
+        os.makedirs(os.path.join(self.library, "polos"))
+        with open(os.path.join(self.library, "polos", "SKILL.md"), "w", encoding="utf-8") as fh:
+            fh.write("# Tanpa frontmatter\n")
+        code, out = self.run_index()
+        self.assertEqual(code, 0)
+        self.assertIn("polos", out)
+        self.assertIn("(deskripsi kosong)", out)
+
+    def test_long_description_is_trimmed_in_table(self):
+        long_text = "Mengolah arsip " + "x" * 200
+        self.write_skill("arsip", description=long_text)
+        code, out = self.run_index()
+        self.assertEqual(code, 0)
+        self.assertIn("...", out)
+        self.assertNotIn(long_text, out)
+        self.assertIn("Mengolah arsip", out)
+
+    def test_missing_library_and_empty_library(self):
+        code, _ = run_quiet(skill_index.main, [os.path.join(self.tmp.name, "tidak-ada")])
+        self.assertEqual(code, 2)
+        code, out = self.run_index()
+        self.assertEqual(code, 0)
+        self.assertIn("tidak ada direktori berisi SKILL.md", out)
+
+    # --- deteksi pasangan ---
+
+    def test_keywords_drop_common_description_words(self):
+        self.assertEqual(
+            skill_index.keywords("Gunakan saat user menyebut PDF dan tabel"), {"pdf", "tabel"}
+        )
+        self.assertEqual(skill_index.keywords(""), set())
+
+    def test_similar_pairs_labels_and_suggestions(self):
+        self.write_sample_library()
+        code, out = self.run_index()
+        self.assertEqual(code, 0)
+        self.assertIn("[GABUNG] memproses-pdf <-> mengolah-pdf", out)
+        self.assertIn("[SEMPIT] membaca-email <-> mengirim-email", out)
+        self.assertNotIn("kompres-pdf <->", out)
+        self.assertIn("kata kunci sama:", out)
+        self.assertIn('memproses-pdf: "Gunakan saat menangani memproses."', out)
+        self.assertIn('mengolah-pdf: "Gunakan saat menangani halaman, mengolah."', out)
+        self.assertIn(
+            "Skill: 5 | pasangan mirip: 2 | kandidat gabung: 1 | kandidat sempit: 1", out
+        )
+
+    def test_pair_without_unique_keywords_gets_fallback_sentence(self):
+        self.write_skill(
+            "bersih-cache",
+            description="Membersihkan cache build dan temp. Gunakan saat build lambat.",
+        )
+        self.write_skill("cache-build", description="Membersihkan cache build.")
+        pairs = skill_index.similar_pairs(skill_index.read_skills(self.library))
+        self.assertEqual(len(pairs), 1)
+        self.assertEqual(pairs[0]["label"], "SEMPIT")
+        self.assertEqual(pairs[0]["unique_b"], [])
+        sentence = skill_index.distinguishing_sentence(
+            pairs[0]["a"], pairs[0]["unique_b"]
+        )
+        self.assertIn('tidak disebut "bersih-cache"', sentence)
+
+        code, out = self.run_index()
+        self.assertEqual(code, 0)
+        self.assertIn("cache-build: sebut pemicu khas yang tidak disebut", out)
+
+    def test_unrelated_skills_report_no_pairs(self):
+        self.write_skill(
+            "ejaan-email",
+            description="Memeriksa ejaan email keluar. Gunakan saat email dikirim.",
+        )
+        self.write_skill(
+            "hitung-invoice",
+            description="Menjumlah invoice vendor ke rupiah. Gunakan saat invoice masuk.",
+        )
+        code, out = self.run_index()
+        self.assertEqual(code, 0)
+        self.assertIn("== Pasangan mirip (0)", out)
+        self.assertIn("tidak ada", out)
+        self.assertIn("pasangan mirip: 0", out)
 
 
 if __name__ == "__main__":

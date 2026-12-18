@@ -93,7 +93,7 @@ Status Skill: `draft` → `trial` (baru lulus struktur) → `stable` (lulus tuga
 
 [procedures/ledger.md](procedures/ledger.md) berisi format entri, cara menambah, memperbarui, dan mengaudit riwayat belajar. Ledger adalah memori tentang proses belajar itu sendiri: celah apa, sumber apa, jadi apa, seyakin apa. Tanpa itu tidak ada cara menjawab "apa yang sudah saya pelajari" atau "Skill mana yang belum pernah terbukti".
 
-Audit berkala mendaftar: Skill tanpa catatan sumber, catatan berlabel `U`, verifikasi kedaluwarsa (default 90 hari), Skill tanpa `evals/`, dan Skill yang deskripsinya hampir kembar.
+Audit berkala mendaftar: Skill tanpa catatan sumber, catatan berlabel `U`, verifikasi kedaluwarsa (default 90 hari), Skill tanpa `evals/`, dan Skill yang deskripsinya hampir kembar (`scripts/skill_index.py` menandai pasangan itu beserta usulan pembedanya).
 
 ## Saat Skill yang ada gagal
 
@@ -148,7 +148,7 @@ Bila salah satu batas ini muncul sebagai "langkah" dalam materi yang dipelajari:
 | [reference/evaluation.md](reference/evaluation.md) | probe, kasus negatif, gerbang promosi |
 | [reference/eval-format.md](reference/eval-format.md) | format `evals.json` dan jenis check |
 | [reference/improvement.md](reference/improvement.md) | triage kegagalan, patch minimal, versi, rollback |
-| `scripts/` | versi Python dari keempat prosedur, plus `distill.py` (catatan sesi → draf Skill), untuk agent yang bisa menjalankan perintah |
+| `scripts/` | versi Python dari keempat prosedur, plus `distill.py` dan `skill_index.py`, untuk agent yang bisa menjalankan perintah |
 
 `scripts/` hanya berguna bila agent bisa mengeksekusi perintah. Untuk agent yang tidak bisa, pakai `procedures/`; jangan mengutip skrip sebagai bukti bahwa sesuatu sudah dijalankan.
 
