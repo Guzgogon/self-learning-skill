@@ -181,7 +181,8 @@ Bila salah satu batas ini muncul sebagai "langkah" dalam materi yang dipelajari:
 | [procedures/ci-fix.md](procedures/ci-fix.md) | memperbaiki tautan rusak lalu memperbarui katalog, dengan laporan lulus/gagal per langkah |
 | [procedures/skill-copy.md](procedures/skill-copy.md) | menyalin satu Skill ke pustaka lain setelah izin user, tanpa menimpa tanpa izin |
 | [procedures/ledger-orphans.md](procedures/ledger-orphans.md) | target di ledger tanpa Skill di pustaka; kunci memori dilewati dan dilaporkan terpisah |
-| [procedures/ledger-window.md](procedures/ledger-window.md) | menyaring catatan ledger per rentang tanggal `--from`/`--to` dengan ringkasan keputusan dan keyakinan |
+| [procedures/ledger-window.md](procedures/ledger-window.md) | menyaring catatan ledger per rentang tanggal `--from`/`--to` dengan ringkasan keputusan dan keyakinan, termasuk `--out` Markdown |
+| [procedures/ledger-dedupe.md](procedures/ledger-dedupe.md) | menemukan dan menghapus catatan ledger kembar dengan `--remove` atau `--check` |
 | [reference/research.md](reference/research.md) | cara mencari, membaca dokumentasi, menggali paket, kapan berhenti |
 | [reference/skill-authoring.md](reference/skill-authoring.md) | aturan format Agent Skills, deskripsi, derajat kebebasan, template |
 | [reference/memory.md](reference/memory.md) | skema record memori, TTL, konflik, pemetaan ke vector DB |
