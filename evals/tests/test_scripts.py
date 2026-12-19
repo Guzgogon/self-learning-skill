@@ -8290,6 +8290,8 @@ class LedgerOrphansTests(unittest.TestCase):
                  target="pakai-sdk-lama", confidence="A", source="probe")
         self.add("skill hilang", "skill", "2026-12-10",
                  target="skill-hilang", confidence="C")
+        self.add("pakai SDK sekarang", "skill", "2026-12-11",
+                 target="baca-pdf", confidence="B", source="docs")
         self.add("versi Python proyek", "memory", "2026-11-20",
                  target="env:python", confidence="C")
         self.add("versi Python proyek lagi", "memory", "2026-12-05",
