@@ -72,6 +72,7 @@ skill_replace = load_script("skill_replace")
 release_publish = load_script("release_publish")
 ci_fix = load_script("ci_fix")
 skill_copy = load_script("skill_copy")
+progress_target = load_script("progress_target")
 
 
 def run_quiet(func, *args):
@@ -7800,6 +7801,151 @@ class SkillCopyTests(unittest.TestCase):
         self.assertEqual(
             self.read(os.path.join(source_dir, "SKILL.md")), source_before
         )
+
+
+class ProgressTargetTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.path = os.path.join(self.tmp.name, "ledger.jsonl")
+
+    def add(self, gap, decision, date, target=None, confidence="C", source=None):
+        argv = [
+            "--file", self.path, "add", "--gap", gap, "--decision", decision,
+            "--date", date, "--confidence", confidence,
+        ]
+        if target:
+            argv += ["--target", target]
+        if source:
+            argv += ["--source", source]
+        code, _ = run_quiet(ledger.main, argv)
+        self.assertEqual(code, 0, "gagal menambah catatan uji: %s" % gap)
+
+    def run_target(self, *extra):
+        return run_quiet(progress_target.main, ["--file", self.path] + list(extra))
+
+    # --- riwayat per target urut nama ---
+
+    def test_history_per_target_sorted_with_last_entry_and_confidence(self):
+        self.add("pakai SDK X", "skill", "2026-11-05",
+                 target="pakai-sdk-x", confidence="B", source="docs")
+        self.add("endpoint ekspor berubah", "patch", "2026-12-02",
+                 target="pakai-sdk-x", confidence="A", source="probe")
+        self.add("membaca PDF hasil scan", "skill", "2026-12-10",
+                 target="baca-pdf-scan", confidence="C")
+        self.add("versi Python proyek", "memory", "2026-11-20",
+                 target="env:python", confidence="U")
+
+        code, out = self.run_target()
+        self.assertEqual(code, 0)
+        self.assertIn("== Riwayat target %s (3 target)" % self.path, out)
+        self.assertIn("== pakai-sdk-x (2 catatan)", out)
+        self.assertLess(out.index("== baca-pdf-scan"), out.index("== env:python"))
+        self.assertLess(out.index("== env:python"), out.index("== pakai-sdk-x"))
+
+        sdk = out.split("== pakai-sdk-x")[1]
+        self.assertIn("tanggal terakhir: 2026-12-02", sdk)
+        self.assertIn("keputusan terakhir: patch", sdk)
+        self.assertIn("keyakinan: A=1 | B=1 | C=0 | U=0", sdk)
+
+        pdf = out.split("== baca-pdf-scan")[1].split("== env:python")[0]
+        self.assertIn("tanggal terakhir: 2026-12-10", pdf)
+        self.assertIn("keputusan terakhir: skill", pdf)
+        self.assertIn("keyakinan: A=0 | B=0 | C=1 | U=0", pdf)
+
+        python_env = out.split("== env:python")[1].split("== pakai-sdk-x")[0]
+        self.assertIn("keyakinan: A=0 | B=0 | C=0 | U=1", python_env)
+
+        self.assertIn("target: 3 | tercatat: 3 | belum tercatat: 0", out)
+
+    def test_last_entry_uses_date_not_file_order(self):
+        with open(self.path, "w", encoding="utf-8") as fh:
+            fh.write(
+                '{"id": 1, "date": "2026-12-02", "gap": "baru", '
+                '"decision": "patch", "target": "pakai-sdk-x", '
+                '"confidence": "A", "sources": ["probe"]}\n'
+                '{"id": 2, "date": "2026-11-05", "gap": "lama", '
+                '"decision": "skill", "target": "pakai-sdk-x", '
+                '"confidence": "B", "sources": ["docs"]}\n'
+            )
+        code, out = self.run_target("--target", "pakai-sdk-x")
+        self.assertEqual(code, 0)
+        self.assertIn("== pakai-sdk-x (2 catatan)", out)
+        self.assertIn("tanggal terakhir: 2026-12-02", out)
+        self.assertIn("keputusan terakhir: patch", out)
+        self.assertIn("keyakinan: A=1 | B=1 | C=0 | U=0", out)
+
+    # --- --target untuk satu nama saja ---
+
+    def test_target_filter_prints_only_that_target(self):
+        self.add("pakai SDK X", "skill", "2026-11-05",
+                 target="pakai-sdk-x", confidence="B", source="docs")
+        self.add("membaca PDF", "skill", "2026-12-10",
+                 target="baca-pdf", confidence="B", source="docs")
+
+        code, out = self.run_target("--target", "baca-pdf")
+        self.assertEqual(code, 0)
+        self.assertIn("== Riwayat target %s (1 target)" % self.path, out)
+        self.assertIn("== baca-pdf (1 catatan)", out)
+        self.assertIn("keyakinan: A=0 | B=1 | C=0 | U=0", out)
+        self.assertNotIn("pakai-sdk-x", out)
+        self.assertIn("target: 1 | tercatat: 1 | belum tercatat: 0", out)
+
+    def test_target_without_records_is_marked_belum_tercatat(self):
+        self.add("pakai SDK X", "skill", "2026-11-05",
+                 target="pakai-sdk-x", confidence="B", source="docs")
+
+        code, out = self.run_target("--target", "tidak-tercatat")
+        self.assertEqual(code, 0)
+        self.assertIn("tidak-tercatat  belum tercatat", out)
+        self.assertIn("target: 1 | tercatat: 0 | belum tercatat: 1", out)
+        self.assertNotIn("pakai-sdk-x", out)
+
+    # --- ketahanan masukan ---
+
+    def test_missing_ledger_fails_with_clear_message(self):
+        missing = os.path.join(self.tmp.name, "tidak-ada.jsonl")
+        err = io.StringIO()
+        with redirect_stdout(io.StringIO()), redirect_stderr(err):
+            code = progress_target.main(["--file", missing])
+        self.assertEqual(code, 2)
+        self.assertIn("ERROR ledger tidak ditemukan", err.getvalue())
+        self.assertIn(missing, err.getvalue())
+
+        err = io.StringIO()
+        with redirect_stdout(io.StringIO()), redirect_stderr(err):
+            code = progress_target.main(["--file", missing, "--target", "x"])
+        self.assertEqual(code, 2)
+        self.assertIn("ERROR ledger tidak ditemukan", err.getvalue())
+
+    def test_empty_and_corrupt_ledger(self):
+        with open(self.path, "w", encoding="utf-8"):
+            pass
+        code, out = self.run_target()
+        self.assertEqual(code, 0)
+        self.assertIn("Belum ada catatan", out)
+
+        with open(self.path, "w", encoding="utf-8") as fh:
+            fh.write(
+                '{"id": 1, "date": "2026-12-01", "gap": "bisa dibaca", '
+                '"decision": "none", "confidence": "C"}\n'
+                "bukan json\n"
+            )
+        code, out = self.run_target()
+        self.assertEqual(code, 0)
+        self.assertIn("== %s (1 catatan)" % progress_target.WITHOUT_TARGET, out)
+        self.assertIn("target: 1 | tercatat: 1 | belum tercatat: 0", out)
+
+    def test_entries_without_date_show_tanpa_tanggal(self):
+        with open(self.path, "w", encoding="utf-8") as fh:
+            fh.write(
+                '{"id": 1, "gap": "tanpa tanggal", "decision": "skill", '
+                '"target": "pakai-sdk-x", "confidence": "C"}\n'
+            )
+        code, out = self.run_target()
+        self.assertEqual(code, 0)
+        self.assertIn("tanggal terakhir: %s" % progress_target.NO_DATE, out)
+        self.assertIn("keputusan terakhir: skill", out)
 
 
 if __name__ == "__main__":
