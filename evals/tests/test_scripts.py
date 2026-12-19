@@ -9756,7 +9756,14 @@ class LedgerRepairTests(unittest.TestCase):
         self.assertIn(
             "   tidak ada yang diperbaiki; berkas tidak disentuh", out
         )
-        entries = self.read_entries()
+        entries = []
+        with open(self.path, encoding="utf-8") as fh:
+            for line in fh:
+                line = line.strip()
+                if not line or line == "bukan json":
+                    continue
+                entries.append(json.loads(line))
+        self.assertEqual(len(entries), 2)
         self.assertEqual(entries[0]["decision"], "hapus")
         self.assertEqual(entries[0]["confidence"], "Z")
         self.assertEqual(entries[1]["gap"], "")
