@@ -67,6 +67,7 @@ health_report = load_script("health_report")
 skill_archive = load_script("skill_archive")
 skill_restore = load_script("skill_restore")
 archive_list = load_script("archive_list")
+help_all = load_script("help_all")
 
 
 def run_quiet(func, *args):
@@ -6879,6 +6880,127 @@ class CiCheckOnlyTests(unittest.TestCase):
             self.read(os.path.join(skill_dir, "SKILL.md")), skill_before
         )
         self.assertEqual(sorted(os.listdir(self.library)), listing_before)
+
+
+class HelpAllTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = self.tmp.name
+        self.scripts = os.path.join(self.root, "scripts")
+        os.makedirs(self.scripts)
+
+    def write_script(self, name, content):
+        path = os.path.join(self.scripts, name)
+        parent = os.path.dirname(path)
+        os.makedirs(parent, exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(content)
+        return path
+
+    def read(self, path):
+        with open(path, encoding="utf-8") as fh:
+            return fh.read()
+
+    def run_list(self, *extra):
+        return run_quiet(help_all.main, [self.scripts] + list(extra))
+
+    def run_list_err(self, *extra):
+        err = io.StringIO()
+        with redirect_stdout(io.StringIO()), redirect_stderr(err):
+            code = help_all.main([self.scripts] + list(extra))
+        return code, err.getvalue()
+
+    # --- daftar urut nama + baris pertama docstring ---
+
+    def test_lists_scripts_sorted_with_first_docstring_line(self):
+        self.write_script(
+            "b.py",
+            '"""Baris pertama skrip B.\n\nDetail lain di paragraf kedua.\n"""\n\nprint("b")\n',
+        )
+        a_path = self.write_script("a.py", "'''Skrip A satu baris.'''\n")
+        self.write_script("catatan.txt", "bukan skrip\n")
+        self.write_script("lib/x.py", '"""Tersembunyi di subdirektori."""\n')
+        listing_before = sorted(os.listdir(self.scripts))
+        a_before = self.read(a_path)
+
+        code, out = self.run_list()
+        self.assertEqual(code, 0)
+        self.assertIn("== Skrip %s (2 skrip)" % self.scripts, out)
+        self.assertIn("Skrip A satu baris.", out)
+        self.assertIn("Baris pertama skrip B.", out)
+        self.assertNotIn("Detail lain", out)
+        self.assertNotIn("x.py", out)
+        self.assertNotIn("Tersembunyi", out)
+        self.assertLess(out.index("a.py"), out.index("b.py"))
+        self.assertIn("   skrip: 2 | berdeskripsi: 2 | tanpa deskripsi: 0", out)
+
+        # skrip hanya membaca
+        self.assertEqual(sorted(os.listdir(self.scripts)), listing_before)
+        self.assertEqual(self.read(a_path), a_before)
+
+    # --- tanpa docstring ditandai ---
+
+    def test_scripts_without_docstring_are_marked(self):
+        self.write_script("c.py", 'print("x")\n')
+        self.write_script("d.py", '"""   \n\n"""\n')
+
+        code, out = self.run_list()
+        self.assertEqual(code, 0)
+        self.assertEqual(out.count("(tanpa deskripsi)"), 2)
+        self.assertIn("   skrip: 2 | berdeskripsi: 0 | tanpa deskripsi: 2", out)
+
+    # --- baris pertama dirapikan, sintaks rusak dihitung tanpa deskripsi ---
+
+    def test_docstring_first_line_is_normalized(self):
+        self.write_script(
+            "e.py",
+            '"""\n  Skrip   dengan   spasi  .\n\nDetail.\n"""\n\nprint("e")\n',
+        )
+        self.write_script(
+            "f.py", '"""Rusak sintaks.\n"""\n\ndef rusak(:\n    pass\n'
+        )
+
+        code, out = self.run_list()
+        self.assertEqual(code, 0)
+        self.assertIn("Skrip dengan spasi .", out)
+        self.assertIn("(tanpa deskripsi)", out)
+        self.assertIn("   skrip: 2 | berdeskripsi: 1 | tanpa deskripsi: 1", out)
+
+    # --- direktori kosong dan direktori salah ---
+
+    def test_empty_and_bad_directories(self):
+        code, out = self.run_list()
+        self.assertEqual(code, 0)
+        self.assertIn("== Skrip %s (0 skrip)" % self.scripts, out)
+        self.assertIn("   tidak ada skrip .py di sini", out)
+        self.assertNotIn("Ringkasan", out)
+
+        missing = os.path.join(self.root, "scripts-tidak-ada")
+        err = io.StringIO()
+        with redirect_stdout(io.StringIO()), redirect_stderr(err):
+            code = help_all.main([missing])
+        self.assertEqual(code, 2)
+        self.assertIn("direktori scripts tidak ada", err.getvalue())
+
+        not_dir = os.path.join(self.root, "berkas.md")
+        with open(not_dir, "w", encoding="utf-8") as fh:
+            fh.write("bukan direktori\n")
+        err = io.StringIO()
+        with redirect_stdout(io.StringIO()), redirect_stderr(err):
+            code = help_all.main([not_dir])
+        self.assertEqual(code, 2)
+        self.assertIn("bukan direktori", err.getvalue())
+
+    # --- tanpa argumen: direktori scripts skrip ini ---
+
+    def test_default_directory_lists_shipped_scripts(self):
+        code, out = run_quiet(help_all.main, [])
+        self.assertEqual(code, 0)
+        self.assertIn("== Skrip ", out)
+        self.assertIn("validate_skill.py", out)
+        self.assertIn("help_all.py", out)
+        self.assertIn("   skrip: ", out)
 
 
 if __name__ == "__main__":
