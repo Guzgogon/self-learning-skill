@@ -64,6 +64,7 @@ ci_check = load_script("ci_check")
 library_stats_diff = load_script("library_stats_diff")
 release_list = load_script("release_list")
 health_report = load_script("health_report")
+skill_archive = load_script("skill_archive")
 
 
 def run_quiet(func, *args):
@@ -6037,6 +6038,257 @@ class HealthReportTests(unittest.TestCase):
                 "## Ringkasan\n\nSkill: 0 | dengan temuan: 0 | temuan: 0\n"
             )
         )
+
+
+class SkillArchiveTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = self.tmp.name
+        self.library = os.path.join(self.root, "pustaka")
+        self.archive = os.path.join(self.root, "arsip")
+        self.ledger_file = os.path.join(self.root, "ledger.jsonl")
+        os.makedirs(self.library)
+
+    def write_skill(self, name, description="Skill contoh."):
+        skill_dir = os.path.join(self.library, name)
+        os.makedirs(skill_dir, exist_ok=True)
+        with open(os.path.join(skill_dir, "SKILL.md"), "w", encoding="utf-8") as fh:
+            fh.write(
+                "---\nname: %s\ndescription: %s\n---\n\n# %s\n" % (
+                    name, description, name.title(),
+                )
+            )
+        return skill_dir
+
+    def run_archive(self, *extra):
+        return run_quiet(
+            skill_archive.main,
+            [self.library] + list(extra),
+        )
+
+    def run_archive_err(self, *extra):
+        err = io.StringIO()
+        with redirect_stdout(io.StringIO()), redirect_stderr(err):
+            code = skill_archive.main([self.library] + list(extra))
+        return code, err.getvalue()
+
+    def read(self, path):
+        with open(path, encoding="utf-8") as fh:
+            return fh.read()
+
+    def ledger_entries(self):
+        if not os.path.isfile(self.ledger_file):
+            return []
+        return [
+            json.loads(line)
+            for line in self.read(self.ledger_file).splitlines()
+            if line.strip()
+        ]
+
+    # --- memindahkan Skill dan mencatat ledger ---
+
+    def test_moves_skill_and_records_ledger_entry(self):
+        skill_dir = self.write_skill("lama")
+        other_dir = self.write_skill("lain")
+        other_before = self.read(os.path.join(other_dir, "SKILL.md"))
+
+        code, out = self.run_archive(
+            "lama", "--reason", "sudah usang", "--archive", self.archive,
+            "--file", self.ledger_file, "--yes",
+        )
+        self.assertEqual(code, 0)
+        self.assertIn("== Arsipkan Skill lama", out)
+        self.assertIn("   dari: %s" % skill_dir, out)
+        self.assertIn("   ke: %s" % os.path.join(self.archive, "lama"), out)
+        self.assertIn("   alasan: sudah usang", out)
+        self.assertIn("   ledger: %s (entri 1)" % self.ledger_file, out)
+
+        self.assertFalse(os.path.exists(skill_dir))
+        self.assertEqual(os.listdir(self.library), ["lain"])
+        self.assertTrue(
+            os.path.isfile(
+                os.path.join(self.archive, "lama", "SKILL.md")
+            )
+        )
+        self.assertEqual(
+            self.read(os.path.join(other_dir, "SKILL.md")), other_before
+        )
+
+        entries = self.ledger_entries()
+        self.assertEqual(len(entries), 1)
+        entry = entries[0]
+        self.assertEqual(entry["id"], 1)
+        self.assertEqual(entry["date"], date.today().isoformat())
+        self.assertEqual(entry["target"], "lama")
+        self.assertEqual(entry["decision"], "none")
+        self.assertEqual(entry["note"], "sudah usang")
+        self.assertIn("arsip Skill lama: sudah usang", entry["gap"])
+        self.assertEqual(entry["confidence"], "A")
+        self.assertEqual(entry["sources"], [
+            "skill_archive.py: %s -> %s"
+            % (skill_dir, os.path.join(self.archive, "lama"))
+        ])
+
+    # --- menolak menimpa tanpa --force ---
+
+    def test_refuses_existing_archive_target_without_force(self):
+        self.write_skill("lama", description="Versi dua.")
+        old_dir = os.path.join(self.archive, "lama")
+        os.makedirs(old_dir)
+        with open(os.path.join(old_dir, "SKILL.md"), "w", encoding="utf-8") as fh:
+            fh.write("# Versi satu\n")
+
+        code, err = self.run_archive(
+            "lama", "--reason", "sudah usang", "--archive", self.archive,
+            "--file", self.ledger_file, "--yes",
+        )
+        self.assertEqual(code, 2)
+        self.assertIn("sudah ada di arsip", err)
+        self.assertIn("--force", err)
+        self.assertTrue(
+            os.path.isfile(os.path.join(self.library, "lama", "SKILL.md"))
+        )
+        self.assertEqual(
+            self.read(os.path.join(old_dir, "SKILL.md")), "# Versi satu\n"
+        )
+        self.assertEqual(self.ledger_entries(), [])
+
+        code, out = self.run_archive(
+            "lama", "--reason", "sudah usang", "--archive", self.archive,
+            "--file", self.ledger_file, "--yes", "--force",
+        )
+        self.assertEqual(code, 0)
+        self.assertIn("   ke: %s" % old_dir, out)
+        self.assertFalse(os.path.exists(os.path.join(self.library, "lama")))
+        self.assertIn("Versi dua.", self.read(os.path.join(old_dir, "SKILL.md")))
+        self.assertEqual(len(self.ledger_entries()), 1)
+
+    # --- meminta izin user ---
+
+    def test_requires_permission_without_yes(self):
+        self.write_skill("lama")
+        original = sys.stdin
+        try:
+            sys.stdin = io.StringIO("n\n")
+            code, out = self.run_archive(
+                "lama", "--reason", "sudah usang", "--archive", self.archive,
+                "--file", self.ledger_file,
+            )
+            self.assertEqual(code, 0)
+            self.assertIn("Pindahkan Skill 'lama'", out)
+            self.assertIn("[y/N]", out)
+            self.assertIn("Dibatalkan: tidak ada yang dipindahkan.", out)
+            self.assertTrue(
+                os.path.isfile(os.path.join(self.library, "lama", "SKILL.md"))
+            )
+            self.assertFalse(os.path.exists(self.archive))
+            self.assertEqual(self.ledger_entries(), [])
+
+            sys.stdin = io.StringIO("ya\n")
+            code, out = self.run_archive(
+                "lama", "--reason", "sudah usang", "--archive", self.archive,
+                "--file", self.ledger_file,
+            )
+            self.assertEqual(code, 0)
+            self.assertIn("== Arsipkan Skill lama", out)
+            self.assertNotIn("Dibatalkan", out)
+        finally:
+            sys.stdin = original
+
+        self.assertFalse(os.path.exists(os.path.join(self.library, "lama")))
+        self.assertTrue(
+            os.path.isfile(os.path.join(self.archive, "lama", "SKILL.md"))
+        )
+        self.assertEqual(len(self.ledger_entries()), 1)
+
+    # --- nama Skill tidak ada dan masukan salah ---
+
+    def test_unknown_skill_and_bad_inputs(self):
+        self.write_skill("lain")
+        os.makedirs(os.path.join(self.library, "tanpa-skill-md"))
+
+        code, err = self.run_archive(
+            "tidak-ada", "--reason", "x", "--archive", self.archive, "--yes"
+        )
+        self.assertEqual(code, 2)
+        self.assertIn("Skill tidak ditemukan", err)
+        self.assertFalse(os.path.exists(self.archive))
+
+        code, err = self.run_archive(
+            "tanpa-skill-md", "--reason", "x", "--archive", self.archive,
+            "--yes",
+        )
+        self.assertEqual(code, 2)
+        self.assertIn("Skill tidak ditemukan", err)
+
+        not_dir = os.path.join(self.root, "arsip.md")
+        with open(not_dir, "w", encoding="utf-8") as fh:
+            fh.write("bukan direktori\n")
+        code, err = self.run_archive(
+            "lain", "--reason", "x", "--archive", not_dir, "--yes"
+        )
+        self.assertEqual(code, 2)
+        self.assertIn("arsip bukan direktori", err)
+        self.assertTrue(
+            os.path.isfile(os.path.join(self.library, "lain", "SKILL.md"))
+        )
+
+        missing = os.path.join(self.root, "tidak-ada")
+        err = io.StringIO()
+        with redirect_stdout(io.StringIO()), redirect_stderr(err):
+            code = skill_archive.main([missing, "lain", "--reason", "x"])
+        self.assertEqual(code, 2)
+        self.assertIn("bukan direktori", err.getvalue())
+
+        code, out = self.run_archive(
+            "lain", "--reason", "x", "--archive", self.archive, "--yes"
+        )
+        self.assertEqual(code, 0)
+        self.assertTrue(
+            os.path.isfile(os.path.join(self.archive, "lain", "SKILL.md"))
+        )
+
+    # --- berkas Skill lain tidak disentuh, ledger bertambah ---
+
+    def test_other_skills_untouched_and_ledger_appends(self):
+        skill_dir = self.write_skill("lama", description="Akan diarsipkan.")
+        other_dir = self.write_skill("lain", description="Tetap di pustaka.")
+        os.makedirs(os.path.join(self.library, "catatan-lain"))
+        with open(
+            os.path.join(self.library, "catatan-lain", "x.md"), "w",
+            encoding="utf-8",
+        ) as fh:
+            fh.write("bukan Skill\n")
+        other_before = self.read(os.path.join(other_dir, "SKILL.md"))
+        original = self.read(os.path.join(skill_dir, "SKILL.md"))
+
+        with open(self.ledger_file, "w", encoding="utf-8") as fh:
+            fh.write(json.dumps({"id": 1, "date": "2026-12-18", "target": "lain"}) + "\n")
+
+        code, out = self.run_archive(
+            "lama", "--reason", "duplikat", "--archive", self.archive,
+            "--file", self.ledger_file, "--yes",
+        )
+        self.assertEqual(code, 0)
+        self.assertIn("(entri 2)", out)
+
+        self.assertEqual(
+            sorted(os.listdir(self.library)), ["catatan-lain", "lain"]
+        )
+        self.assertEqual(
+            self.read(os.path.join(other_dir, "SKILL.md")), other_before
+        )
+        self.assertEqual(
+            sorted(os.listdir(self.archive)), ["lama"]
+        )
+        self.assertEqual(
+            self.read(os.path.join(self.archive, "lama", "SKILL.md")), original
+        )
+        entries = self.ledger_entries()
+        self.assertEqual([entry["id"] for entry in entries], [1, 2])
+        self.assertEqual(entries[1]["target"], "lama")
+        self.assertEqual(entries[1]["note"], "duplikat")
 
 
 if __name__ == "__main__":
