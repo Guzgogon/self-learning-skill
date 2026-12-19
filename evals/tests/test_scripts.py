@@ -79,6 +79,7 @@ ledger_dedupe = load_script("ledger_dedupe")
 ledger_search = load_script("ledger_search")
 ledger_edit = load_script("ledger_edit")
 ledger_delete = load_script("ledger_delete")
+ledger_export = load_script("ledger_export")
 
 
 def run_quiet(func, *args):
@@ -9185,6 +9186,137 @@ class LedgerDeleteTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("ERROR gagal menulis", err)
         self.assertEqual([item["id"] for item in self.read_entries()], [1, 2])
+
+
+class LedgerExportTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.path = os.path.join(self.tmp.name, "ledger.jsonl")
+
+    def write_entries(self, entries):
+        with open(self.path, "w", encoding="utf-8") as fh:
+            for entry in entries:
+                fh.write(json.dumps(entry) + "\n")
+
+    def entry(self, id_, gap="pakai SDK X", decision="skill",
+              target="pakai-sdk-x", date="2026-12-05", confidence="B",
+              note=""):
+        return {
+            "v": 1, "id": id_, "date": date, "gap": gap,
+            "decision": decision, "target": target, "confidence": confidence,
+            "sources": [], "note": note, "verified": date,
+        }
+
+    def run_export(self, *extra):
+        return run_quiet(ledger_export.main, ["--file", self.path] + list(extra))
+
+    def run_export_err(self, *extra):
+        err = io.StringIO()
+        with redirect_stdout(io.StringIO()), redirect_stderr(err):
+            code = ledger_export.main(["--file", self.path] + list(extra))
+        return code, err.getvalue()
+
+    # --- halaman Markdown bertabel ---
+
+    def test_exports_table_to_stdout(self):
+        self.write_entries([
+            self.entry(1, gap="pakai SDK X", note="cek ulang"),
+            self.entry(2, gap="membaca PDF", target="baca-pdf",
+                       decision="patch", date="2026-12-10", confidence="A",
+                       note=""),
+            self.entry(3, gap="endpoint | cepat", decision="none", target="",
+                       date="2026-12-11", confidence="U"),
+        ])
+        code, out = self.run_export()
+        self.assertEqual(code, 0)
+        self.assertTrue(out.startswith("# Ekspor Ledger\n"))
+        self.assertIn("Ledger: %s (3 catatan)" % self.path, out)
+        self.assertIn(
+            "| id | tanggal | keputusan | target | keyakinan | celah | catatan |", out
+        )
+        self.assertIn("|---|---|---|---|---|---|---|", out)
+        self.assertIn(
+            "| 1 | 2026-12-05 | skill | pakai-sdk-x | B | pakai SDK X | cek ulang |",
+            out,
+        )
+        self.assertIn(
+            "| 2 | 2026-12-10 | patch | baca-pdf | A | membaca PDF | - |", out
+        )
+        self.assertIn(
+            "| 3 | 2026-12-11 | none | - | U | endpoint \\| cepat | - |", out
+        )
+        self.assertEqual(len(out.strip().split("\n")), 9)
+
+    def test_empty_note_and_multiline_gap_stay_in_one_cell(self):
+        self.write_entries([
+            self.entry(1, gap="pakai\nSDK   X", note="baris\nkedua"),
+        ])
+        code, out = self.run_export()
+        self.assertEqual(code, 0)
+        self.assertIn(
+            "| 1 | 2026-12-05 | skill | pakai-sdk-x | B | pakai SDK X | baris kedua |",
+            out,
+        )
+
+    # --- --out menulis berkas ---
+
+    def test_out_writes_file_and_mentions_destination(self):
+        self.write_entries([
+            self.entry(1),
+            self.entry(2, gap="membaca PDF", target="baca-pdf"),
+        ])
+        code, plain = self.run_export()
+        self.assertEqual(code, 0)
+
+        target = os.path.join(self.tmp.name, "ekspor", "dalam", "ledger.md")
+        code, out = self.run_export("--out", target)
+        self.assertEqual(code, 0)
+        self.assertIn("Ekspor ledger: 2 catatan", out)
+        self.assertIn("   berkas: %s" % target, out)
+        self.assertIn(
+            "   direktori: %s" % os.path.dirname(target), out
+        )
+        with open(target, encoding="utf-8") as fh:
+            self.assertEqual(fh.read(), plain)
+
+    def test_write_failure_returns_1(self):
+        self.write_entries([self.entry(1)])
+        directory = os.path.join(self.tmp.name, "tujuan-adalah-direktori")
+        os.makedirs(directory)
+        code, err = self.run_export_err("--out", directory)
+        self.assertEqual(code, 1)
+        self.assertIn("ERROR gagal menulis", err)
+
+    # --- ketahanan dan masukan tidak sah ---
+
+    def test_missing_and_empty_ledger(self):
+        missing = os.path.join(self.tmp.name, "tidak-ada.jsonl")
+        err = io.StringIO()
+        with redirect_stdout(io.StringIO()), redirect_stderr(err):
+            code = ledger_export.main(["--file", missing])
+        self.assertEqual(code, 2)
+        self.assertIn("ERROR ledger tidak ditemukan", err.getvalue())
+        self.assertIn(missing, err.getvalue())
+
+        with open(self.path, "w", encoding="utf-8"):
+            pass
+        code, out = self.run_export()
+        self.assertEqual(code, 0)
+        self.assertIn("Belum ada catatan", out)
+
+    def test_corrupt_line_is_skipped(self):
+        with open(self.path, "w", encoding="utf-8") as fh:
+            fh.write(json.dumps(self.entry(1)) + "\n")
+            fh.write("bukan json\n")
+            fh.write(json.dumps(self.entry(2, gap="membaca PDF",
+                                            target="baca-pdf")) + "\n")
+        code, err = self.run_export_err()
+        self.assertEqual(code, 0)
+        self.assertIn("WARNING", err)
+        code, out = self.run_export()
+        self.assertEqual(code, 0)
+        self.assertIn("Ledger: %s (2 catatan)" % self.path, out)
 
 
 if __name__ == "__main__":
