@@ -74,6 +74,7 @@ ci_fix = load_script("ci_fix")
 skill_copy = load_script("skill_copy")
 progress_target = load_script("progress_target")
 ledger_orphans = load_script("ledger_orphans")
+ledger_window = load_script("ledger_window")
 
 
 def run_quiet(func, *args):
@@ -8205,6 +8206,155 @@ class LedgerOrphansTests(unittest.TestCase):
         with open(skill_md, encoding="utf-8") as fh:
             self.assertEqual(fh.read(), skill_before)
         self.assertEqual(sorted(os.listdir(self.library)), listing_before)
+
+
+class LedgerWindowTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.path = os.path.join(self.tmp.name, "ledger.jsonl")
+
+    def add(self, gap, decision, date, target=None, confidence="C", source=None):
+        argv = [
+            "--file", self.path, "add", "--gap", gap, "--decision", decision,
+            "--date", date, "--confidence", confidence,
+        ]
+        if target:
+            argv += ["--target", target]
+        if source:
+            argv += ["--source", source]
+        code, _ = run_quiet(ledger.main, argv)
+        self.assertEqual(code, 0, "gagal menambah catatan uji: %s" % gap)
+
+    def run_window(self, *extra):
+        return run_quiet(ledger_window.main, ["--file", self.path] + list(extra))
+
+    def run_window_err(self, *extra):
+        err = io.StringIO()
+        with redirect_stdout(io.StringIO()), redirect_stderr(err):
+            code = ledger_window.main(["--file", self.path] + list(extra))
+        return code, err.getvalue()
+
+    def write_three(self):
+        self.add("pakai SDK X", "skill", "2026-11-05",
+                 target="pakai-sdk-x", confidence="B", source="docs")
+        self.add("versi Python proyek", "memory", "2026-12-02",
+                 target="env:python", confidence="C")
+        self.add("membaca PDF", "skill", "2026-12-10",
+                 target="baca-pdf", confidence="A", source="probe")
+        self.add("endpoint berubah", "patch", "2026-01-15",
+                 target="pakai-sdk-x", confidence="U")
+
+    # --- rentang tanggal, urut tanggal ---
+
+    def test_window_between_dates_sorted_with_summary(self):
+        self.write_three()
+        code, out = self.run_window("--from", "2026-12-01", "--to", "2026-12-31")
+        self.assertEqual(code, 0)
+        self.assertIn(
+            "== Catatan ledger %s (2026-12-01 s.d. 2026-12-31)" % self.path, out
+        )
+        self.assertLess(out.index("2026-12-02"), out.index("2026-12-10"))
+        self.assertNotIn("2026-11-05", out)
+        self.assertNotIn("2026-01-15", out)
+        self.assertIn("gap=versi Python proyek", out)
+        self.assertIn("gap=membaca PDF", out)
+        self.assertIn("catatan: 2", out)
+        self.assertIn("keputusan: skill=1 | patch=0 | memory=1 | none=0", out)
+        self.assertIn("keyakinan: A=1 | B=0 | C=1 | U=0", out)
+
+    def test_bounds_are_inclusive(self):
+        self.write_three()
+        code, out = self.run_window("--from", "2026-12-02", "--to", "2026-12-10")
+        self.assertEqual(code, 0)
+        self.assertIn("2026-12-02", out)
+        self.assertIn("2026-12-10", out)
+        self.assertIn("catatan: 2", out)
+
+    # --- satu batas atau tanpa batas ---
+
+    def test_only_one_bound_or_none(self):
+        self.write_three()
+        code, out = self.run_window("--from", "2026-12-05")
+        self.assertEqual(code, 0)
+        self.assertIn("(sejak 2026-12-05)", out)
+        self.assertIn("2026-12-10", out)
+        self.assertNotIn("2026-12-02", out)
+        self.assertNotIn("2026-11-05", out)
+        self.assertIn("catatan: 1", out)
+
+        code, out = self.run_window("--to", "2026-11-30")
+        self.assertEqual(code, 0)
+        self.assertIn("(sampai 2026-11-30)", out)
+        self.assertIn("2026-11-05", out)
+        self.assertNotIn("2026-12-02", out)
+        self.assertIn("catatan: 1", out)
+
+        code, out = self.run_window()
+        self.assertEqual(code, 0)
+        self.assertIn("(semua tanggal)", out)
+        self.assertIn("catatan: 4", out)
+        self.assertLess(out.index("2026-01-15"), out.index("2026-11-05"))
+
+    def test_empty_window_shows_no_records(self):
+        self.write_three()
+        code, out = self.run_window("--from", "2025-01-01", "--to", "2025-12-31")
+        self.assertEqual(code, 0)
+        self.assertIn("   tidak ada catatan di rentang ini", out)
+        self.assertIn("catatan: 0", out)
+        self.assertIn("keputusan: skill=0 | patch=0 | memory=0 | none=0", out)
+        self.assertIn("keyakinan: A=0 | B=0 | C=0 | U=0", out)
+
+    # --- masukan tidak sah dan ketahanan ---
+
+    def test_invalid_dates_fail_with_clear_message(self):
+        self.write_three()
+        for flag, value in (("--from", "12-2026"), ("--to", "2026-13-01"),
+                            ("--from", "kemarin"), ("--to", "2026/12/01")):
+            code, err = self.run_window_err(flag, value)
+            self.assertEqual(code, 2, value)
+            self.assertIn("ERROR tanggal %s tidak sah" % flag, err)
+            self.assertIn(value, err)
+            self.assertIn("YYYY-MM-DD", err)
+
+    def test_missing_and_empty_ledger(self):
+        missing = os.path.join(self.tmp.name, "tidak-ada.jsonl")
+        err = io.StringIO()
+        with redirect_stdout(io.StringIO()), redirect_stderr(err):
+            code = ledger_window.main(["--file", missing, "--from", "2026-12-01"])
+        self.assertEqual(code, 2)
+        self.assertIn("ERROR ledger tidak ditemukan", err.getvalue())
+        self.assertIn(missing, err.getvalue())
+
+        with open(self.path, "w", encoding="utf-8"):
+            pass
+        code, out = self.run_window()
+        self.assertEqual(code, 0)
+        self.assertIn("Belum ada catatan", out)
+
+    def test_entries_without_date_are_skipped(self):
+        with open(self.path, "w", encoding="utf-8") as fh:
+            fh.write(
+                '{"id": 1, "gap": "bertanggal", "decision": "skill", '
+                '"target": "x", "confidence": "C", "date": "2026-12-05"}\n'
+                '{"id": 2, "gap": "tanpa tanggal", "decision": "skill", '
+                '"target": "x", "confidence": "C"}\n'
+                "bukan json\n"
+            )
+        code, out = self.run_window("--from", "2026-12-01", "--to", "2026-12-31")
+        self.assertEqual(code, 0)
+        self.assertIn("gap=bertanggal", out)
+        self.assertNotIn("tanpa tanggal", out)
+        self.assertIn("catatan: 1", out)
+
+    def test_script_only_reads_ledger(self):
+        self.write_three()
+        with open(self.path, encoding="utf-8") as fh:
+            before = fh.read()
+        code, _ = self.run_window("--from", "2026-12-01")
+        self.assertEqual(code, 0)
+        with open(self.path, encoding="utf-8") as fh:
+            self.assertEqual(fh.read(), before)
 
 
 if __name__ == "__main__":
