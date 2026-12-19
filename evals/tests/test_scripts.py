@@ -8059,7 +8059,10 @@ class LedgerOrphansTests(unittest.TestCase):
         self.assertEqual(code, 0, "gagal menambah catatan uji: %s" % gap)
 
     def run_orphans(self, *extra):
-        return run_quiet(ledger_orphans.main, [self.library] + list(extra))
+        return run_quiet(
+            ledger_orphans.main,
+            [self.library, "--file", self.path] + list(extra),
+        )
 
     def run_orphans_err(self, library=None, ledger_path=None):
         err = io.StringIO()
