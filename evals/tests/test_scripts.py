@@ -8883,6 +8883,59 @@ class LedgerSearchTests(unittest.TestCase):
         with open(self.path, encoding="utf-8") as fh:
             self.assertEqual(fh.read(), before)
 
+    # --- --out menulis laporan Markdown ---
+
+    def test_out_writes_markdown_and_keeps_stdout(self):
+        self.write_entries([
+            self.entry(1, gap="membaca PDF hasil scan", target="baca-pdf",
+                       date="2026-12-10", note="catatan PDF"),
+            self.entry(2, gap="menulis CSV", target="tulis-csv",
+                       date="2026-11-05", note=""),
+        ])
+        code, plain = self.run_search("pdf")
+        self.assertEqual(code, 0)
+
+        target = os.path.join(self.tmp.name, "laporan", "dalam", "cari.md")
+        code, out = self.run_search("pdf", "--out", target)
+        self.assertEqual(code, 0)
+        self.assertEqual(out, plain)
+
+        self.assertTrue(os.path.isfile(target))
+        with open(target, encoding="utf-8") as fh:
+            text = fh.read()
+        self.assertTrue(text.startswith("# Pencarian Ledger\n"))
+        self.assertIn("Cari: pdf", text)
+        self.assertIn("Ledger: %s" % self.path, text)
+        self.assertIn("- [1] 2026-12-10  gap=membaca PDF hasil scan", text)
+        self.assertIn("decision=skill  target=baca-pdf  confidence=B", text)
+        self.assertNotIn("menulis CSV", text)
+        self.assertIn("## Ringkasan", text)
+        self.assertIn("catatan: 2 | cocok: 1", text)
+
+    def test_out_with_no_matches(self):
+        self.write_entries([self.entry(1)])
+        target = os.path.join(self.tmp.name, "kosong.md")
+        code, _ = self.run_search("tidak-ada-kata-ini", "--out", target)
+        self.assertEqual(code, 0)
+        with open(target, encoding="utf-8") as fh:
+            text = fh.read()
+        self.assertIn("Cari: tidak-ada-kata-ini", text)
+        self.assertIn("tidak ada catatan yang cocok", text)
+        self.assertIn("catatan: 1 | cocok: 0", text)
+
+    def test_out_write_failure_returns_1(self):
+        self.write_entries([self.entry(1)])
+        directory = os.path.join(self.tmp.name, "tujuan-adalah-direktori")
+        os.makedirs(directory)
+        err = io.StringIO()
+        out = io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            code = ledger_search.main(["pakai", "--file", self.path,
+                                       "--out", directory])
+        self.assertEqual(code, 1)
+        self.assertIn("ERROR gagal menulis", err.getvalue())
+        self.assertIn("== Cari catatan ledger", out.getvalue())
+
 
 class LedgerEditTests(unittest.TestCase):
     def setUp(self):

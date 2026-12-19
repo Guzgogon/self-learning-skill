@@ -2,15 +2,20 @@
 """Cari catatan ledger dengan satu pola regex atau kata.
 
 Pemakaian:
-    python scripts/ledger_search.py <pola> [--file LEDGER]
+    python scripts/ledger_search.py <pola> [--file LEDGER] [--out BERKAS.md]
 
 Skrip membaca ledger lalu mencari pola regex (tanpa peka baris baru) di `gap`,
 `note`, dan `target` tiap catatan, lalu mencetak catatan yang cocok urut tanggal
 lalu id dengan format ringkas ledger, beserta ringkasan jumlah catatan.
 
-Skrip hanya membaca; tidak ada berkas yang ditulis atau diubah. Pola yang tidak
-sah (termasuk pola kosong) dan ledger yang tidak ada digagalkan dengan kode
-keluar 2. Hanya stdlib; Python 3.8+.
+Dengan --out, laporan yang sama ditulis sebagai berkas Markdown (judul, baris
+pencarian dengan pola dan lokasi ledger, satu baris per catatan yang cocok, dan
+bagian `## Ringkasan`); direktori induknya dibuat bila belum ada. Keluaran
+stdout tetap sama, baik dengan maupun tanpa --out.
+
+Ledger hanya dibaca; tidak ada yang diubah. Pola yang tidak sah (termasuk pola
+kosong) dan ledger yang tidak ada digagalkan dengan kode keluar 2, berkas tujuan
+yang gagal ditulis kode keluar 1. Hanya stdlib; Python 3.8+.
 """
 
 import argparse
@@ -121,7 +126,47 @@ def cmd_search(args):
     print("")
     print("== Ringkasan")
     print("   catatan: %d | cocok: %d" % (len(entries), len(picked)))
+
+    if args.out:
+        text = render_markdown(path, pattern, len(entries), picked)
+        if not write_markdown(args.out, text):
+            return 1
     return 0
+
+
+def render_markdown(path, pattern, total, picked):
+    """Teks Markdown hasil pencarian ledger, sama dengan laporan stdout."""
+    lines = [
+        "# Pencarian Ledger",
+        "",
+        "Cari: %s" % pattern,
+        "Ledger: %s" % path,
+        "",
+    ]
+    if not picked:
+        lines += ["tidak ada catatan yang cocok", ""]
+    for entry in picked:
+        lines.append("- " + ledger.summarize(entry))
+    if picked:
+        lines.append("")
+    lines += [
+        "## Ringkasan",
+        "",
+        "catatan: %d | cocok: %d" % (total, len(picked)),
+    ]
+    return "\n".join(lines) + "\n"
+
+
+def write_markdown(target, text):
+    try:
+        parent = os.path.dirname(os.path.abspath(target))
+        os.makedirs(parent, exist_ok=True)
+        with open(target, "w", encoding="utf-8") as fh:
+            fh.write(text)
+    except OSError as exc:
+        print("ERROR gagal menulis %s: %s" % (target, exc), file=sys.stderr)
+        return False
+    return True
 
 
 def build_parser():
@@ -134,6 +179,10 @@ def build_parser():
     )
     parser.add_argument(
         "--file", help="lokasi ledger (default: .learning/ledger.jsonl)"
+    )
+    parser.add_argument(
+        "--out",
+        help="tulis laporan Markdown ke berkas ini (direktori induk dibuat bila belum ada)",
     )
     return parser
 
