@@ -8357,6 +8357,76 @@ class LedgerWindowTests(unittest.TestCase):
         with open(self.path, encoding="utf-8") as fh:
             self.assertEqual(fh.read(), before)
 
+    # --- --out menulis laporan Markdown ---
+
+    def test_out_writes_markdown_and_keeps_stdout(self):
+        self.write_three()
+        code, plain = self.run_window("--from", "2026-12-01", "--to", "2026-12-31")
+        self.assertEqual(code, 0)
+
+        target = os.path.join(self.tmp.name, "laporan", "dalam", "jendela.md")
+        code, out = self.run_window(
+            "--from", "2026-12-01", "--to", "2026-12-31", "--out", target
+        )
+        self.assertEqual(code, 0)
+        self.assertEqual(out, plain)
+
+        self.assertTrue(os.path.isfile(target))
+        with open(target, encoding="utf-8") as fh:
+            text = fh.read()
+        self.assertTrue(text.startswith("# Catatan Ledger\n"))
+        self.assertIn(
+            "Ledger: %s (2026-12-01 s.d. 2026-12-31)" % self.path, text
+        )
+        self.assertIn("- [2] 2026-12-02  gap=versi Python proyek", text)
+        self.assertIn("decision=memory  target=env:python  confidence=C", text)
+        self.assertIn("- [3] 2026-12-10  gap=membaca PDF", text)
+        self.assertIn("decision=skill  target=baca-pdf  confidence=A", text)
+        self.assertNotIn("2026-11-05", text)
+        self.assertIn("## Ringkasan", text)
+        self.assertIn("catatan: 2", text)
+        self.assertIn("keputusan: skill=1 | patch=0 | memory=1 | none=0", text)
+        self.assertIn("keyakinan: A=1 | B=0 | C=1 | U=0", text)
+
+    def test_out_with_empty_window_and_one_bound(self):
+        self.write_three()
+        target = os.path.join(self.tmp.name, "kosong.md")
+        code, _ = self.run_window(
+            "--from", "2025-01-01", "--to", "2025-12-31", "--out", target
+        )
+        self.assertEqual(code, 0)
+        self.assertTrue(os.path.isfile(target))
+        with open(target, encoding="utf-8") as fh:
+            text = fh.read()
+        self.assertIn("(2025-01-01 s.d. 2025-12-31)", text)
+        self.assertIn("tidak ada catatan di rentang ini", text)
+        self.assertIn("catatan: 0", text)
+        self.assertIn("keputusan: skill=0 | patch=0 | memory=0 | none=0", text)
+        self.assertIn("keyakinan: A=0 | B=0 | C=0 | U=0", text)
+
+        satu = os.path.join(self.tmp.name, "sejak.md")
+        code, _ = self.run_window("--from", "2026-12-05", "--out", satu)
+        self.assertEqual(code, 0)
+        with open(satu, encoding="utf-8") as fh:
+            text = fh.read()
+        self.assertIn("(sejak 2026-12-05)", text)
+        self.assertIn("- [3] 2026-12-10", text)
+        self.assertIn("catatan: 1", text)
+
+    def test_out_write_failure_returns_1(self):
+        self.write_three()
+        directory = os.path.join(self.tmp.name, "tujuan-adalah-direktori")
+        os.makedirs(directory)
+        err = io.StringIO()
+        out = io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            code = ledger_window.main(
+                ["--file", self.path, "--from", "2026-12-01", "--out", directory]
+            )
+        self.assertEqual(code, 1)
+        self.assertIn("ERROR gagal menulis", err.getvalue())
+        self.assertIn("== Catatan ledger", out.getvalue())
+
 
 if __name__ == "__main__":
     unittest.main()

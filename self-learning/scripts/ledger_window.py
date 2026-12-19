@@ -4,6 +4,7 @@
 Pemakaian:
     python scripts/ledger_window.py [--file LEDGER]
                                     [--from YYYY-MM-DD] [--to YYYY-MM-DD]
+                                    [--out BERKAS.md]
 
 Mencetak catatan ledger yang tanggalnya di antara --from dan --to (inklusif),
 urut tanggal lalu id. Salah satu batas boleh tidak diberi; tanpa keduanya, semua
@@ -14,9 +15,12 @@ Tiap baris memakai format ringkas ledger: id, tanggal, celah, keputusan, target,
 keyakinan. Akhirnya ringkasan: jumlah catatan, sebaran keputusan, dan sebaran
 keyakinan.
 
-Skrip hanya membaca; tidak ada berkas yang ditulis atau diubah. Tanggal yang
-tidak sah (bukan YYYY-MM-DD) dan ledger yang tidak ada digagalkan dengan kode
-keluar 2. Hanya stdlib; Python 3.8+.
+Dengan --out, laporan yang sama ditulis sebagai berkas Markdown (judul, baris
+rentang, satu baris per catatan, dan bagian `## Ringkasan`); direktori induknya
+dibuat bila belum ada. Keluaran stdout tetap sama, baik dengan maupun tanpa
+--out. Ledger hanya dibaca; tidak ada yang diubah. Tanggal yang tidak sah
+(bukan YYYY-MM-DD) dan ledger yang tidak ada digagalkan dengan kode keluar 2,
+berkas tujuan yang gagal ditulis kode keluar 1. Hanya stdlib; Python 3.8+.
 """
 
 import argparse
@@ -156,7 +160,50 @@ def cmd_window(args):
         "   keyakinan: %s"
         % " | ".join("%s=%d" % pair for pair in tally(picked, "confidence", CONFIDENCE))
     )
+
+    if args.out:
+        text = render_markdown(path, start, end, picked)
+        if not write_markdown(args.out, text):
+            return 1
     return 0
+
+
+def render_markdown(path, start, end, picked):
+    """Teks Markdown laporan rentang tanggal, sama dengan laporan stdout."""
+    lines = [
+        "# Catatan Ledger",
+        "",
+        "Ledger: %s (%s)" % (path, window_label(start, end)),
+        "",
+    ]
+    if not picked:
+        lines += ["tidak ada catatan di rentang ini", ""]
+    for entry in picked:
+        lines.append("- " + ledger.summarize(entry))
+    if picked:
+        lines.append("")
+    lines += [
+        "## Ringkasan",
+        "",
+        "catatan: %d" % len(picked),
+        "keputusan: %s"
+        % " | ".join("%s=%d" % pair for pair in tally(picked, "decision", DECISIONS)),
+        "keyakinan: %s"
+        % " | ".join("%s=%d" % pair for pair in tally(picked, "confidence", CONFIDENCE)),
+    ]
+    return "\n".join(lines) + "\n"
+
+
+def write_markdown(target, text):
+    try:
+        parent = os.path.dirname(os.path.abspath(target))
+        os.makedirs(parent, exist_ok=True)
+        with open(target, "w", encoding="utf-8") as fh:
+            fh.write(text)
+    except OSError as exc:
+        print("ERROR gagal menulis %s: %s" % (target, exc), file=sys.stderr)
+        return False
+    return True
 
 
 def build_parser():
@@ -175,6 +222,10 @@ def build_parser():
         "--to",
         dest="to_date",
         help="batas akhir tanggal, format YYYY-MM-DD (inklusif)",
+    )
+    parser.add_argument(
+        "--out",
+        help="tulis laporan Markdown ke berkas ini (direktori induk dibuat bila belum ada)",
     )
     return parser
 
