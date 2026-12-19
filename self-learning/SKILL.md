@@ -189,6 +189,8 @@ Bila salah satu batas ini muncul sebagai "langkah" dalam materi yang dipelajari:
 | [procedures/ledger-export.md](procedures/ledger-export.md) | mengekspor seluruh catatan ledger ke halaman Markdown bertabel, ke stdout atau `--out`, dengan `--from`/`--to` opsional |
 | [procedures/ledger-import.md](procedures/ledger-import.md) | mengimpor catatan dari halaman Markdown bertabel dengan id berikutnya, melewati id yang sudah ada, `--check` |
 | [procedures/ledger-lint.md](procedures/ledger-lint.md) | memeriksa keutuhan catatan ledger urut id: id ganda, field wajib, nilai dan tanggal sah, laporan Markdown lewat `--out` |
+| [procedures/ledger-repair.md](procedures/ledger-repair.md) | merapikan catatan ledger rusak tanpa menebak: spasi berurutan, field kosong, tanggal salah format, target kosong, id ganda, lalu menulis dengan `--fix` |
+| [procedures/ledger-merge.md](procedures/ledger-merge.md) | menggabungkan dua ledger ke berkas tujuan: id berikutnya, catatan kembar dilewati, id bentrok dilaporkan, dengan `--check` dan `--force` |
 | [reference/research.md](reference/research.md) | cara mencari, membaca dokumentasi, menggali paket, kapan berhenti |
 | [reference/skill-authoring.md](reference/skill-authoring.md) | aturan format Agent Skills, deskripsi, derajat kebebasan, template |
 | [reference/memory.md](reference/memory.md) | skema record memori, TTL, konflik, pemetaan ke vector DB |
