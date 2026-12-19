@@ -2,7 +2,7 @@
 """Temukan target di ledger yang tidak punya direktori Skill di pustaka.
 
 Pemakaian:
-    python scripts/ledger_orphans.py <dir-pustaka> [--file LEDGER]
+    python scripts/ledger_orphans.py <dir-pustaka> [--file LEDGER] [--out BERKAS.md]
 
 Skrip membaca ledger dan satu direktori pustaka Skill, lalu mencetak target di
 ledger yang tidak punya direktori Skill berisi `SKILL.md` di pustaka itu, urut
@@ -11,9 +11,14 @@ nama, beserta jumlah catatan dan tanggal terakhirnya.
 Target berpola kunci memori (memuat titik dua, mis. `env:python` atau
 `project:toolchain`) bukan nama Skill: dilewati dan dilaporkan terpisah.
 
-Skrip hanya membaca; tidak ada berkas yang ditulis atau diubah. Ledger atau
-direktori pustaka yang tidak ada digagalkan dengan kode keluar 2. Hanya stdlib;
-Python 3.8+.
+Dengan --out, laporan yang sama ditulis sebagai berkas Markdown (judul, baris
+pustaka, satu bagian `## <target>` per target tanpa Skill, bagian kunci memori
+yang dilewati, dan bagian `## Ringkasan`); direktori induknya dibuat bila belum
+ada. Keluaran stdout tetap sama, baik dengan maupun tanpa --out.
+
+Ledger hanya dibaca; tidak ada yang diubah. Ledger atau direktori pustaka yang
+tidak ada digagalkan dengan kode keluar 2, berkas tujuan yang gagal ditulis kode
+keluar 1. Hanya stdlib; Python 3.8+.
 """
 
 import argparse
@@ -141,11 +146,58 @@ def cmd_orphans(args):
 
     print("")
     print("== Ringkasan")
-    print(
-        "   target: %d | di pustaka: %d | tanpa Skill: %d | kunci memori: %d"
+    summary = (
+        "target: %d | di pustaka: %d | tanpa Skill: %d | kunci memori: %d"
         % (len(groups), present, len(orphans), len(memory_keys))
     )
+    print("   " + summary)
+
+    if args.out:
+        text = render_markdown(library, orphans, memory_keys, summary)
+        if not write_markdown(args.out, text):
+            return 1
     return 0
+
+
+def render_markdown(library, orphans, memory_keys, summary):
+    """Teks Markdown laporan target tanpa Skill, sama dengan laporan stdout."""
+    lines = [
+        "# Target Tanpa Skill",
+        "",
+        "Pustaka: %s (%d target)" % (library, len(orphans)),
+        "",
+    ]
+    if not orphans:
+        lines += ["tidak ada target tanpa Skill di ledger", ""]
+    for target, items in orphans:
+        latest = latest_date(items)
+        lines += [
+            "## %s" % target,
+            "",
+            "- catatan: %d" % len(items),
+            "- tanggal terakhir: %s"
+            % (latest.isoformat() if latest is not None else NO_DATE),
+            "",
+        ]
+    if memory_keys:
+        lines += ["## Kunci memori (dilewati)", ""]
+        for target, items in memory_keys:
+            lines.append("- %s: %d catatan" % (target, len(items)))
+        lines.append("")
+    lines += ["## Ringkasan", "", summary]
+    return "\n".join(lines) + "\n"
+
+
+def write_markdown(target, text):
+    try:
+        parent = os.path.dirname(os.path.abspath(target))
+        os.makedirs(parent, exist_ok=True)
+        with open(target, "w", encoding="utf-8") as fh:
+            fh.write(text)
+    except OSError as exc:
+        print("ERROR gagal menulis %s: %s" % (target, exc), file=sys.stderr)
+        return False
+    return True
 
 
 def build_parser():
@@ -157,6 +209,10 @@ def build_parser():
     )
     parser.add_argument(
         "--file", help="lokasi ledger (default: .learning/ledger.jsonl)"
+    )
+    parser.add_argument(
+        "--out",
+        help="tulis laporan Markdown ke berkas ini (direktori induk dibuat bila belum ada)",
     )
     return parser
 

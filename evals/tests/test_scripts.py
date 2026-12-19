@@ -8280,6 +8280,84 @@ class LedgerOrphansTests(unittest.TestCase):
             self.assertEqual(fh.read(), skill_before)
         self.assertEqual(sorted(os.listdir(self.library)), listing_before)
 
+    # --- --out menulis laporan Markdown ---
+
+    def test_out_writes_markdown_and_keeps_stdout(self):
+        self.write_skill("baca-pdf")
+        self.add("pakai SDK lama", "skill", "2026-11-05",
+                 target="pakai-sdk-lama", confidence="B", source="docs")
+        self.add("pakai SDK lama lagi", "patch", "2026-12-02",
+                 target="pakai-sdk-lama", confidence="A", source="probe")
+        self.add("skill hilang", "skill", "2026-12-10",
+                 target="skill-hilang", confidence="C")
+        self.add("versi Python proyek", "memory", "2026-11-20",
+                 target="env:python", confidence="C")
+        self.add("versi Python proyek lagi", "memory", "2026-12-05",
+                 target="env:python", confidence="C")
+
+        code, plain = self.run_orphans()
+        self.assertEqual(code, 0)
+
+        target = os.path.join(self.tmp.name, "laporan", "dalam", "yatim.md")
+        code, out = self.run_orphans("--out", target)
+        self.assertEqual(code, 0)
+        self.assertEqual(out, plain)
+
+        self.assertTrue(os.path.isfile(target))
+        with open(target, encoding="utf-8") as fh:
+            text = fh.read()
+        self.assertTrue(text.startswith("# Target Tanpa Skill\n"))
+        self.assertIn("Pustaka: %s (2 target)" % self.library, text)
+        self.assertLess(text.index("## pakai-sdk-lama"), text.index("## skill-hilang"))
+
+        lama = text.split("## pakai-sdk-lama")[1].split("## skill-hilang")[0]
+        self.assertIn("- catatan: 2", lama)
+        self.assertIn("- tanggal terakhir: 2026-12-02", lama)
+
+        hilang = text.split("## skill-hilang")[1].split("## Kunci memori")[0]
+        self.assertIn("- catatan: 1", hilang)
+        self.assertIn("- tanggal terakhir: 2026-12-10", hilang)
+
+        memori = text.split("## Kunci memori (dilewati)")[1].split("## Ringkasan")[0]
+        self.assertIn("- env:python: 2 catatan", memori)
+        self.assertIn(
+            "## Ringkasan\n\ntarget: 4 | di pustaka: 1 | tanpa Skill: 2 | kunci memori: 1",
+            text,
+        )
+
+    def test_out_with_no_orphans_and_no_memory_keys(self):
+        self.write_skill("baca-pdf")
+        self.add("pakai SDK", "skill", "2026-12-11",
+                 target="baca-pdf", confidence="B", source="docs")
+        target = os.path.join(self.tmp.name, "bersih.md")
+        code, _ = self.run_orphans("--out", target)
+        self.assertEqual(code, 0)
+        with open(target, encoding="utf-8") as fh:
+            text = fh.read()
+        self.assertIn("Pustaka: %s (0 target)" % self.library, text)
+        self.assertIn("tidak ada target tanpa Skill di ledger", text)
+        self.assertNotIn("## Kunci memori", text)
+        self.assertIn(
+            "## Ringkasan\n\ntarget: 1 | di pustaka: 1 | tanpa Skill: 0 | kunci memori: 0",
+            text,
+        )
+
+    def test_out_write_failure_returns_1(self):
+        self.write_skill("baca-pdf")
+        self.add("skill hilang", "skill", "2026-12-10",
+                 target="skill-hilang", confidence="C")
+        directory = os.path.join(self.tmp.name, "tujuan-adalah-direktori")
+        os.makedirs(directory)
+        err = io.StringIO()
+        out = io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            code = ledger_orphans.main(
+                [self.library, "--file", self.path, "--out", directory]
+            )
+        self.assertEqual(code, 1)
+        self.assertIn("ERROR gagal menulis", err.getvalue())
+        self.assertIn("== Target tanpa Skill", out.getvalue())
+
 
 class LedgerWindowTests(unittest.TestCase):
     def setUp(self):
