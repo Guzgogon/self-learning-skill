@@ -103,10 +103,11 @@ self-learning/
 │   ├── ledger_orphans.py       # target di ledger yang tidak punya Skill di pustaka
 │   ├── ledger_window.py        # saring catatan ledger per rentang tanggal
 │   ├── ledger_dedupe.py        # temukan (dan hapus) catatan ledger yang kembar
-│   └── ledger_search.py        # cari catatan ledger dengan pola regex atau kata
+│   ├── ledger_search.py        # cari catatan ledger dengan pola regex atau kata
+│   └── ledger_edit.py          # sunting satu catatan ledger berdasarkan id
 └── evals/
     ├── evals.json              # evaluasi untuk Skill ini sendiri
-    └── tests/test_scripts.py   # unit test untuk empat puluh tujuh skrip
+    └── tests/test_scripts.py   # unit test untuk empat puluh delapan skrip
 
 .github/workflows/test.yml      # jalankan validator + unit test di CI
 
@@ -195,6 +196,7 @@ Kalau agent Anda bukan Claude Code tapi memakai format Agent Skills (API `contai
 | Saring catatan ledger per rentang tanggal | `python scripts/ledger_window.py --from 2026-12-01 --to 2026-12-31` |
 | Temukan catatan ledger yang kembar | `python scripts/ledger_dedupe.py --remove` |
 | Cari catatan ledger dengan kata atau pola | `python scripts/ledger_search.py "pdf|timeout"` |
+| Sunting satu catatan ledger berdasarkan id | `python scripts/ledger_edit.py 3 --gap "celah baru" --confidence C` |
 | Audit sumber Skill yang kedaluwarsa | `python scripts/source_audit.py ~/.claude/skills` |
 | Gabungkan dua Skill yang tumpang tindih | `python scripts/skill_merge.py <skill-a> <skill-b> --name <nama-baru>` |
 | Uji pemilihan Skill dari deskripsi | `python scripts/selection_eval.py ~/.claude/skills` |

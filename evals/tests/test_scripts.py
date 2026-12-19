@@ -77,6 +77,7 @@ ledger_orphans = load_script("ledger_orphans")
 ledger_window = load_script("ledger_window")
 ledger_dedupe = load_script("ledger_dedupe")
 ledger_search = load_script("ledger_search")
+ledger_edit = load_script("ledger_edit")
 
 
 def run_quiet(func, *args):
@@ -8880,6 +8881,149 @@ class LedgerSearchTests(unittest.TestCase):
         self.assertEqual(code, 0)
         with open(self.path, encoding="utf-8") as fh:
             self.assertEqual(fh.read(), before)
+
+
+class LedgerEditTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.path = os.path.join(self.tmp.name, "ledger.jsonl")
+
+    def write_entries(self, entries):
+        with open(self.path, "w", encoding="utf-8") as fh:
+            for entry in entries:
+                fh.write(json.dumps(entry) + "\n")
+
+    def read_entries(self):
+        with open(self.path, encoding="utf-8") as fh:
+            return [json.loads(line) for line in fh if line.strip()]
+
+    def entry(self, id_, gap="pakai SDK X", decision="skill",
+              target="pakai-sdk-x", date="2026-12-05", confidence="B",
+              note=""):
+        return {
+            "v": 1, "id": id_, "date": date, "gap": gap,
+            "decision": decision, "target": target, "confidence": confidence,
+            "sources": [], "note": note, "verified": date,
+        }
+
+    def run_edit(self, *extra):
+        return run_quiet(ledger_edit.main, list(extra) + ["--file", self.path])
+
+    def run_edit_err(self, *extra):
+        err = io.StringIO()
+        with redirect_stdout(io.StringIO()), redirect_stderr(err):
+            code = ledger_edit.main(list(extra) + ["--file", self.path])
+        return code, err.getvalue()
+
+    # --- mengubah field yang diberikan saja ---
+
+    def test_edits_only_given_fields_and_keeps_other_rows(self):
+        self.write_entries([
+            self.entry(1),
+            self.entry(2, gap="lama sekali", confidence="C"),
+            self.entry(3, gap="membaca PDF", target="baca-pdf",
+                       date="2026-12-10"),
+        ])
+        before = self.read_entries()
+        code, out = self.run_edit(
+            "2", "--gap", "pakai SDK Y", "--confidence", "A",
+            "--note", "dicek ulang",
+        )
+        self.assertEqual(code, 0)
+        self.assertIn("== Sunting catatan [2] di %s" % self.path, out)
+        self.assertIn("   gap: lama sekali -> pakai SDK Y", out)
+        self.assertIn("   confidence: C -> A", out)
+        self.assertIn("   note: - -> dicek ulang", out)
+        self.assertIn("   id: 2 | field: 3", out)
+        self.assertIn("   ditulis: %s" % self.path, out)
+
+        after = self.read_entries()
+        self.assertEqual([item["id"] for item in after], [1, 2, 3])
+        self.assertEqual(after[0], before[0])
+        self.assertEqual(after[2], before[2])
+        self.assertEqual(after[1]["gap"], "pakai SDK Y")
+        self.assertEqual(after[1]["confidence"], "A")
+        self.assertEqual(after[1]["note"], "dicek ulang")
+        self.assertEqual(after[1]["id"], 2)
+        self.assertEqual(after[1]["decision"], "skill")
+        self.assertEqual(after[1]["target"], "pakai-sdk-x")
+
+    def test_changes_decision_and_target_together(self):
+        self.write_entries([self.entry(1)])
+        code, out = self.run_edit(
+            "1", "--decision", "memory", "--target", "env:python",
+            "--confidence", "C",
+        )
+        self.assertEqual(code, 0)
+        self.assertIn("   decision: skill -> memory", out)
+        self.assertIn("   target: pakai-sdk-x -> env:python", out)
+        updated = self.read_entries()[0]
+        self.assertEqual(updated["decision"], "memory")
+        self.assertEqual(updated["target"], "env:python")
+        self.assertEqual(updated["confidence"], "C")
+
+    # --- rencana, tanpa perubahan, dan ketahanan ---
+
+    def test_no_fields_leaves_file_untouched(self):
+        self.write_entries([self.entry(1)])
+        os.utime(self.path, (1000000000, 1000000000))
+        code, out = self.run_edit("1")
+        self.assertEqual(code, 0)
+        self.assertIn("   tidak ada perubahan; berkas tidak disentuh", out)
+        self.assertIn("   id: 1 | field: 0", out)
+        self.assertEqual(os.stat(self.path).st_mtime, 1000000000)
+
+    def test_check_reports_plan_without_writing(self):
+        self.write_entries([self.entry(1)])
+        with open(self.path, encoding="utf-8") as fh:
+            before = fh.read()
+        code, out = self.run_edit("1", "--gap", "baru", "--check")
+        self.assertEqual(code, 0)
+        self.assertIn("   gap: pakai SDK X -> baru", out)
+        self.assertIn("   akan ditulis: %s" % self.path, out)
+        self.assertIn("   --check: tidak ada berkas yang ditulis", out)
+        with open(self.path, encoding="utf-8") as fh:
+            self.assertEqual(fh.read(), before)
+
+    def test_unknown_id_and_decision_without_target(self):
+        self.write_entries([
+            self.entry(1),
+            self.entry(2, decision="none", target=""),
+        ])
+        code, err = self.run_edit_err("99", "--gap", "baru")
+        self.assertEqual(code, 2)
+        self.assertIn("ERROR id 99 tidak ditemukan", err)
+        self.assertIn(self.path, err)
+
+        code, err = self.run_edit_err("2", "--decision", "skill")
+        self.assertEqual(code, 2)
+        self.assertIn("ERROR keputusan 'skill' butuh --target", err)
+
+        code, err = self.run_edit_err("1", "--target", "")
+        self.assertEqual(code, 2)
+        self.assertIn("ERROR keputusan 'skill' butuh --target", err)
+
+        code, out = self.run_edit("2", "--decision", "skill", "--target", "x")
+        self.assertEqual(code, 0)
+        self.assertEqual(self.read_entries()[1]["target"], "x")
+
+    def test_missing_ledger_fails(self):
+        missing = os.path.join(self.tmp.name, "tidak-ada.jsonl")
+        err = io.StringIO()
+        with redirect_stdout(io.StringIO()), redirect_stderr(err):
+            code = ledger_edit.main(["1", "--gap", "baru", "--file", missing])
+        self.assertEqual(code, 2)
+        self.assertIn("ERROR ledger tidak ditemukan", err.getvalue())
+        self.assertIn(missing, err.getvalue())
+
+    def test_write_failure_returns_1(self):
+        self.write_entries([self.entry(1)])
+        os.makedirs(self.path + ".tmp")
+        code, err = self.run_edit_err("1", "--gap", "baru")
+        self.assertEqual(code, 1)
+        self.assertIn("ERROR gagal menulis", err)
+        self.assertEqual(self.read_entries()[0]["gap"], "pakai SDK X")
 
 
 if __name__ == "__main__":
