@@ -71,6 +71,47 @@ def read_skill_md(path):
         return None
 
 
+# -------------------------------------------------------------------- hitungan
+
+
+def collect_stats(library):
+    """Kembalikan kamus statistik satu direktori pustaka; hanya membaca berkas."""
+    stats = {
+        "skills": 0,
+        "files": {section: 0 for section in SECTIONS},
+        "lines": {section: 0 for section in SECTIONS},
+        "status": {},
+        "confidence": {label: 0 for label in CONFIDENCE_LABELS},
+        "description_lengths": [],
+    }
+
+    for entry in library_pack.skill_entries(library):
+        stats["skills"] += 1
+        skill_dir = os.path.join(library, entry)
+        for full, rel in library_pack.collect_files(skill_dir):
+            section = section_of(rel)
+            if not section:
+                continue
+            stats["files"][section] += 1
+            stats["lines"][section] += count_lines(full)
+
+        text = read_skill_md(os.path.join(skill_dir, "SKILL.md"))
+        if text is None:
+            continue
+        meta = library_pack.meta_of(text)
+        description = " ".join((meta.get("description") or "").split())
+        stats["description_lengths"].append(len(description))
+        status = library_catalog.read_status(text) or NO_STATUS
+        stats["status"][status] = stats["status"].get(status, 0) + 1
+        header, rows = source_audit.parse_table(text)
+        for cells in rows:
+            row = source_audit.row_fields(header, cells)
+            label = source_audit.clean(row["keyakinan"]).upper()
+            key = label if label in ("A", "B", "C", "U") else "tanpa label"
+            stats["confidence"][key] += 1
+    return stats
+
+
 # -------------------------------------------------------------------- laporan
 
 
@@ -80,66 +121,35 @@ def cmd_stats(args):
         print("ERROR bukan direktori: %s" % library, file=sys.stderr)
         return 2
 
-    skill_total = 0
-    files = {section: 0 for section in SECTIONS}
-    lines = {section: 0 for section in SECTIONS}
-    status_counts = {}
-    confidence = {label: 0 for label in CONFIDENCE_LABELS}
-    description_lengths = []
-
-    for entry in library_pack.skill_entries(library):
-        skill_total += 1
-        skill_dir = os.path.join(library, entry)
-        for full, rel in library_pack.collect_files(skill_dir):
-            section = section_of(rel)
-            if not section:
-                continue
-            files[section] += 1
-            lines[section] += count_lines(full)
-
-        text = read_skill_md(os.path.join(skill_dir, "SKILL.md"))
-        if text is None:
-            continue
-        meta = library_pack.meta_of(text)
-        description = " ".join((meta.get("description") or "").split())
-        description_lengths.append(len(description))
-        status = library_catalog.read_status(text) or NO_STATUS
-        status_counts[status] = status_counts.get(status, 0) + 1
-        header, rows = source_audit.parse_table(text)
-        for cells in rows:
-            row = source_audit.row_fields(header, cells)
-            label = source_audit.clean(row["keyakinan"]).upper()
-            confidence[label if label in ("A", "B", "C", "U") else "tanpa label"] += 1
-
+    stats = collect_stats(library)
     print("== Statistik pustaka %s" % library)
-    if not skill_total:
+    if not stats["skills"]:
         print("   tidak ada direktori berisi SKILL.md di sini")
         return 0
 
-    print("   Skill: %d" % skill_total)
+    print("   Skill: %d" % stats["skills"])
     print(
         "   berkas: %d | baris: %d"
-        % (sum(files.values()), sum(lines.values()))
+        % (sum(stats["files"].values()), sum(stats["lines"].values()))
     )
     for section in SECTIONS:
         print(
             "   %s: %d berkas | %d baris"
-            % (section, files[section], lines[section])
+            % (section, stats["files"][section], stats["lines"][section])
         )
     status_text = " | ".join(
-        "%s %d" % (name, count) for name, count in sorted(status_counts.items())
+        "%s %d" % (name, count)
+        for name, count in sorted(stats["status"].items())
     )
     print("   status: %s" % (status_text or "-"))
-    average = (
-        sum(description_lengths) / len(description_lengths)
-        if description_lengths
-        else 0.0
-    )
+    lengths = stats["description_lengths"]
+    average = sum(lengths) / len(lengths) if lengths else 0.0
     print("   deskripsi: rata-rata %.0f karakter" % average)
     print(
         "   keyakinan: %s"
         % " | ".join(
-            "%s %d" % (label, confidence[label]) for label in CONFIDENCE_LABELS
+            "%s %d" % (label, stats["confidence"][label])
+            for label in CONFIDENCE_LABELS
         )
     )
     return 0

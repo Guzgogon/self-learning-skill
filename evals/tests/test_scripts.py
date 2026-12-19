@@ -61,6 +61,7 @@ library_stats = load_script("library_stats")
 catalog_check = load_script("catalog_check")
 catalog_update = load_script("catalog_update")
 ci_check = load_script("ci_check")
+library_stats_diff = load_script("library_stats_diff")
 
 
 def run_quiet(func, *args):
@@ -5404,6 +5405,206 @@ class CiCheckTests(unittest.TestCase):
         code, err = self.run_check_err("--file", directory_target)
         self.assertEqual(code, 2)
         self.assertIn("berupa direktori", err)
+
+
+class LibraryStatsDiffTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = self.tmp.name
+        self.left = os.path.join(self.root, "kiri")
+        self.right = os.path.join(self.root, "kanan")
+        os.makedirs(self.left)
+        os.makedirs(self.right)
+
+    def write_skill(self, library, name, description, status=None, sumber=None,
+                    reference=None, evals=None):
+        skill_dir = os.path.join(library, name)
+        os.makedirs(skill_dir, exist_ok=True)
+        body = [
+            "---",
+            "name: %s" % name,
+            "description: %s" % description,
+            "---",
+            "",
+            "# %s" % name.title(),
+        ]
+        if status is not None:
+            body += ["", "Status: %s" % status]
+        if sumber is not None:
+            body += [
+                "",
+                "## Sumber",
+                "",
+                "| Klaim | Sumber | Tanggal | Versi | Keyakinan |",
+                "|---|---|---|---|---|",
+            ]
+            for claim, label in sumber:
+                body.append(
+                    "| %s | probe: %s | 2026-12-18 | 1 | %s |"
+                    % (claim, claim, label)
+                )
+        with open(os.path.join(skill_dir, "SKILL.md"), "w", encoding="utf-8") as fh:
+            fh.write("\n".join(body) + "\n")
+        for rel, content in (reference or {}).items():
+            path = os.path.join(skill_dir, "reference", rel)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write(content)
+        if evals is not None:
+            os.makedirs(os.path.join(skill_dir, "evals"), exist_ok=True)
+            with open(
+                os.path.join(skill_dir, "evals", "evals.json"), "w",
+                encoding="utf-8",
+            ) as fh:
+                fh.write(evals)
+        return skill_dir
+
+    def run_diff(self, left=None, right=None):
+        return run_quiet(
+            library_stats_diff.main,
+            [left or self.left, right or self.right],
+        )
+
+    def run_diff_err(self, left=None, right=None):
+        err = io.StringIO()
+        with redirect_stdout(io.StringIO()), redirect_stderr(err):
+            code = library_stats_diff.main(
+                [left or self.left, right or self.right]
+            )
+        return code, err.getvalue()
+
+    def read(self, path):
+        with open(path, encoding="utf-8") as fh:
+            return fh.read()
+
+    # --- statistik sama: tanpa tanda beda ---
+
+    def test_identical_libraries_have_no_difference_marks(self):
+        for library in (self.left, self.right):
+            self.write_skill(
+                library, "baca-pdf", "Mengekstrak teks dari PDF.",
+                status="trial", sumber=[("Teks", "A")],
+            )
+        skill_md = os.path.join(self.left, "baca-pdf", "SKILL.md")
+        before = self.read(skill_md)
+        listing_before = sorted(os.listdir(self.left))
+
+        code, out = self.run_diff()
+        self.assertEqual(code, 0)
+        self.assertIn(
+            "== Bandingkan statistik %s <-> %s" % (self.left, self.right), out
+        )
+        self.assertIn("   Skill: 1 <-> 1", out)
+        self.assertIn("   status: trial 1 <-> trial 1", out)
+        self.assertIn(
+            "   deskripsi: rata-rata 26 karakter <-> rata-rata 26 karakter", out
+        )
+        self.assertIn(
+            "   keyakinan: A 1 | B 0 | C 0 | U 0 | tanpa label 0 "
+            "<-> A 1 | B 0 | C 0 | U 0 | tanpa label 0",
+            out,
+        )
+        self.assertNotIn("[beda]", out)
+        self.assertEqual(out.count("<->"), 10)
+
+        # skrip hanya membaca
+        self.assertEqual(self.read(skill_md), before)
+        self.assertEqual(sorted(os.listdir(self.left)), listing_before)
+
+    # --- angka berbeda ditandai ---
+
+    def test_marks_every_differing_line(self):
+        self.write_skill(
+            self.left, "baca-pdf", "Satu.", status="trial",
+            sumber=[("A", "A")],
+        )
+        self.write_skill(
+            self.right, "baca-pdf", "Dua kata.", status="stable",
+            sumber=[("A", "A"), ("B", "B")],
+            reference={"tambahan.md": "satu\ndua\n"},
+        )
+        self.write_skill(
+            self.right, "skill-baru", "Tiga.", status="trial", evals="[]\n"
+        )
+
+        code, out = self.run_diff()
+        self.assertEqual(code, 1)
+        self.assertIn("   Skill: 1 <-> 2 [beda]", out)
+        self.assertIn("[beda]", out)
+        self.assertEqual(out.count("[beda]"), 9)
+        self.assertIn(
+            "   status: stable 0 | trial 1 <-> stable 1 | trial 1 [beda]", out
+        )
+        self.assertIn(
+            "   deskripsi: rata-rata 5 karakter <-> rata-rata 7 karakter [beda]",
+            out,
+        )
+        self.assertIn(
+            "   keyakinan: A 1 | B 0 | C 0 | U 0 | tanpa label 0 "
+            "<-> A 1 | B 1 | C 0 | U 0 | tanpa label 0 [beda]",
+            out,
+        )
+        self.assertIn(
+            "   reference/: 0 berkas | 0 baris <-> 1 berkas | 2 baris [beda]",
+            out,
+        )
+
+    # --- hanya sebaran status yang berbeda ---
+
+    def test_only_status_line_is_marked(self):
+        self.write_skill(
+            self.left, "baca-pdf", "Sama.", status="trial",
+            sumber=[("A", "A")],
+        )
+        self.write_skill(
+            self.right, "baca-pdf", "Sama.", status="stable",
+            sumber=[("A", "A")],
+        )
+
+        code, out = self.run_diff()
+        self.assertEqual(code, 1)
+        self.assertEqual(out.count("[beda]"), 1)
+        self.assertIn(
+            "   status: stable 0 | trial 1 <-> stable 1 | trial 0 [beda]", out
+        )
+        self.assertIn("   Skill: 1 <-> 1\n", out)
+        self.assertIn(
+            "   deskripsi: rata-rata 5 karakter <-> rata-rata 5 karakter\n", out
+        )
+
+    # --- pustaka kosong ---
+
+    def test_empty_libraries_are_equal(self):
+        code, out = self.run_diff()
+        self.assertEqual(code, 0)
+        self.assertIn("   Skill: 0 <-> 0", out)
+        self.assertIn("   status: - <-> -", out)
+        self.assertIn(
+            "   berkas: 0 berkas | 0 baris <-> 0 berkas | 0 baris", out
+        )
+        self.assertNotIn("[beda]", out)
+
+    # --- direktori tidak ada ---
+
+    def test_rejects_missing_directories(self):
+        missing = os.path.join(self.root, "tidak-ada")
+        self.write_skill(self.right, "baca-pdf", "Satu.")
+
+        code, err = self.run_diff_err(left=missing)
+        self.assertEqual(code, 2)
+        self.assertIn("kiri bukan direktori", err)
+
+        code, err = self.run_diff_err(right=missing)
+        self.assertEqual(code, 2)
+        self.assertIn("kanan bukan direktori", err)
+
+        not_dir = os.path.join(self.root, "berkas.md")
+        with open(not_dir, "w", encoding="utf-8") as fh:
+            fh.write("# bukan direktori\n")
+        code, err = self.run_diff_err(left=not_dir)
+        self.assertEqual(code, 2)
+        self.assertIn("kiri bukan direktori", err)
 
 
 if __name__ == "__main__":
