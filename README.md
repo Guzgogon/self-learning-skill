@@ -44,7 +44,10 @@ self-learning/
 │   ├── skill-grep.md           # cari kata/pola regex di berkas Skill, lapor berkas:baris
 │   ├── library-stats.md        # ringkasan statistik pustaka: berkas, baris, status
 │   ├── link-fix.md             # ganti tautan rusak sesuai usulan + lapor yang dibiarkan
-│   └── catalog-check.md        # periksa blok katalog di penanda sudah mutakhir
+│   ├── catalog-check.md        # periksa blok katalog di penanda sudah mutakhir
+│   ├── library-stats-diff.md   # bandingkan statistik dua pustaka berdampingan
+│   ├── catalog-update.md       # perbarui blok katalog di berkas bila tidak mutakhir
+│   └── ci-check.md             # semua pemeriksaan pustaka dalam satu laporan
 ├── scripts/
 │   ├── scaffold_skill.py       # buat kerangka Skill baru yang sudah valid
 │   ├── validate_skill.py       # validator struktur (exit code 1 bila ERROR)

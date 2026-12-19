@@ -166,6 +166,9 @@ Bila salah satu batas ini muncul sebagai "langkah" dalam materi yang dipelajari:
 | [procedures/library-stats.md](procedures/library-stats.md) | menghitung ringkasan statistik pustaka: berkas, baris, status, keyakinan |
 | [procedures/link-fix.md](procedures/link-fix.md) | mengganti tautan rusak sesuai usulan dan melaporkan yang dibiarkan |
 | [procedures/catalog-check.md](procedures/catalog-check.md) | membandingkan blok katalog di antara penanda dengan pustaka saat ini |
+| [procedures/library-stats-diff.md](procedures/library-stats-diff.md) | membandingkan statistik dua pustaka berdampingan; menandai angka berbeda |
+| [procedures/catalog-update.md](procedures/catalog-update.md) | memperbarui blok katalog di berkas hanya bila tidak mutakhir |
+| [procedures/ci-check.md](procedures/ci-check.md) | menjalankan semua pemeriksaan pustaka dalam satu laporan lulus/gagal |
 | [reference/research.md](reference/research.md) | cara mencari, membaca dokumentasi, menggali paket, kapan berhenti |
 | [reference/skill-authoring.md](reference/skill-authoring.md) | aturan format Agent Skills, deskripsi, derajat kebebasan, template |
 | [reference/memory.md](reference/memory.md) | skema record memori, TTL, konflik, pemetaan ke vector DB |
