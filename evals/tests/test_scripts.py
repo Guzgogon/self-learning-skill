@@ -60,6 +60,7 @@ link_fix = load_script("link_fix")
 library_stats = load_script("library_stats")
 catalog_check = load_script("catalog_check")
 catalog_update = load_script("catalog_update")
+ci_check = load_script("ci_check")
 
 
 def run_quiet(func, *args):
@@ -5209,6 +5210,200 @@ class CatalogUpdateTests(unittest.TestCase):
             code = catalog_update.main([self.library, "--file", directory_target])
         self.assertEqual(code, 2)
         self.assertIn("berupa direktori", err.getvalue())
+
+
+class CiCheckTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = self.tmp.name
+        self.library = os.path.join(self.root, "pustaka")
+        os.makedirs(self.library)
+        self.target = os.path.join(self.root, "README.md")
+
+    def write_skill(self, name, description, links=None, sumber=True,
+                    evals="[]\n"):
+        skill_dir = os.path.join(self.library, name)
+        os.makedirs(skill_dir, exist_ok=True)
+        body = [
+            "---",
+            "name: %s" % name,
+            "description: %s" % description,
+            "---",
+            "",
+            "# %s" % name.title(),
+            "",
+        ]
+        for link in links or []:
+            body.append(link)
+        if sumber:
+            body += [
+                "",
+                "## Sumber",
+                "",
+                "| Klaim | Sumber | Tanggal | Versi | Keyakinan |",
+                "|---|---|---|---|---|",
+                "| Teks | probe: baca | 2026-12-18 | 1 | A |",
+            ]
+        with open(os.path.join(skill_dir, "SKILL.md"), "w", encoding="utf-8") as fh:
+            fh.write("\n".join(body) + "\n")
+        os.makedirs(os.path.join(skill_dir, "evals"), exist_ok=True)
+        with open(
+            os.path.join(skill_dir, "evals", "evals.json"), "w", encoding="utf-8"
+        ) as fh:
+            fh.write(evals)
+        return skill_dir
+
+    def write_target(self, text):
+        with open(self.target, "w", encoding="utf-8") as fh:
+            fh.write(text)
+
+    def read(self, path):
+        with open(path, encoding="utf-8") as fh:
+            return fh.read()
+
+    def target_with_markers(self):
+        return (
+            "# Proyek\n"
+            "\n"
+            "Teks atas.\n"
+            "%s\n"
+            "%s\n"
+            "## Bagian lain\n"
+            % (
+                ci_check.catalog_insert.START_MARKER,
+                ci_check.catalog_insert.END_MARKER,
+            )
+        )
+
+    def insert_catalog(self):
+        return run_quiet(
+            catalog_insert.main, [self.library, "--file", self.target]
+        )
+
+    def run_check(self, *extra):
+        return run_quiet(ci_check.main, [self.library] + list(extra))
+
+    def run_check_err(self, *extra):
+        err = io.StringIO()
+        with redirect_stdout(io.StringIO()), redirect_stderr(err):
+            code = ci_check.main([self.library] + list(extra))
+        return code, err.getvalue()
+
+    # --- semua pemeriksaan lulus ---
+
+    def test_all_checks_pass_with_and_without_file(self):
+        skill_dir = self.write_skill("baca-pdf", "Mengekstrak teks dari PDF.")
+        skill_before = self.read(os.path.join(skill_dir, "SKILL.md"))
+        self.write_target(self.target_with_markers())
+        self.assertEqual(self.insert_catalog()[0], 0)
+        target_before = self.read(self.target)
+        listing_before = sorted(os.listdir(self.library))
+
+        code, out = self.run_check("--file", self.target)
+        self.assertEqual(code, 0)
+        self.assertIn("== Periksa CI %s (1 Skill)" % self.library, out)
+        self.assertIn("   lulus: validasi ketat", out)
+        self.assertIn("   lulus: eval", out)
+        self.assertIn("   lulus: tautan", out)
+        self.assertIn("   lulus: katalog %s" % self.target, out)
+        self.assertIn("   pemeriksaan: 4 | lulus: 4 | gagal: 0", out)
+
+        code, out = self.run_check()
+        self.assertEqual(code, 0)
+        self.assertIn("   lulus: validasi ketat", out)
+        self.assertIn("   lulus: eval", out)
+        self.assertIn("   lulus: tautan", out)
+        self.assertNotIn("katalog", out)
+        self.assertIn("   pemeriksaan: 3 | lulus: 3 | gagal: 0", out)
+
+        # skrip hanya membaca
+        self.assertEqual(self.read(self.target), target_before)
+        self.assertEqual(
+            self.read(os.path.join(skill_dir, "SKILL.md")), skill_before
+        )
+        self.assertEqual(sorted(os.listdir(self.library)), listing_before)
+
+    # --- baris gagal per pemeriksaan ---
+
+    def test_reports_each_failing_check(self):
+        self.write_skill("baca-pdf", "Mengekstrak teks dari PDF.")
+        self.write_skill("rusak-validasi", "Tanpa bagian Sumber.", sumber=False)
+        self.write_skill(
+            "rusak-tautan", "Tautan rusak.",
+            links=["Lihat [x](reference/hilang.md)."],
+        )
+        self.write_skill(
+            "rusak-eval", "Eval gagal.",
+            evals='[{"skills": ["rusak-eval"], "query": "x", '
+                  '"checks": [{"type": "file_exists", "path": "tidak-ada.md"}]}]\n',
+        )
+        self.write_target(self.target_with_markers())
+        self.assertEqual(self.insert_catalog()[0], 0)
+        self.write_skill("skill-baru", "Skill baru.")
+        listing_before = sorted(os.listdir(self.library))
+
+        code, out = self.run_check("--file", self.target)
+        self.assertEqual(code, 1)
+        self.assertIn(
+            "   gagal: validasi ketat (rusak-tautan, rusak-validasi)", out
+        )
+        self.assertIn("   gagal: eval", out)
+        self.assertIn("   gagal: tautan (rusak-tautan)", out)
+        self.assertIn("   gagal: katalog %s" % self.target, out)
+        self.assertIn("   pemeriksaan: 4 | lulus: 0 | gagal: 4", out)
+        self.assertEqual(sorted(os.listdir(self.library)), listing_before)
+
+    # --- hanya pemeriksaan katalog yang gagal ---
+
+    def test_stale_catalog_fails_only_catalog_check(self):
+        self.write_skill("baca-pdf", "Mengekstrak teks dari PDF.")
+        self.write_target(self.target_with_markers())
+        self.assertEqual(self.insert_catalog()[0], 0)
+        self.write_skill("skill-baru", "Skill baru.")
+        before = self.read(self.target)
+
+        code, out = self.run_check("--file", self.target)
+        self.assertEqual(code, 1)
+        self.assertIn("   lulus: validasi ketat", out)
+        self.assertIn("   lulus: eval", out)
+        self.assertIn("   lulus: tautan", out)
+        self.assertIn("   gagal: katalog %s" % self.target, out)
+        self.assertIn("   pemeriksaan: 4 | lulus: 3 | gagal: 1", out)
+        self.assertEqual(self.read(self.target), before)
+
+    # --- pustaka kosong ---
+
+    def test_empty_library_reports_and_passes(self):
+        code, out = self.run_check("--file", self.target)
+        self.assertEqual(code, 2)
+
+        self.write_target("# Proyek\n")
+        code, out = self.run_check("--file", self.target)
+        self.assertEqual(code, 0)
+        self.assertIn("   tidak ada direktori berisi SKILL.md di sini", out)
+        self.assertNotIn("Ringkasan", out)
+
+    # --- direktori dan berkas tujuan salah ---
+
+    def test_rejects_bad_library_and_file(self):
+        missing = os.path.join(self.root, "tidak-ada")
+        err = io.StringIO()
+        with redirect_stdout(io.StringIO()), redirect_stderr(err):
+            code = ci_check.main([missing])
+        self.assertEqual(code, 2)
+        self.assertIn("bukan direktori", err.getvalue())
+
+        missing_target = os.path.join(self.root, "tidak-ada.md")
+        code, err = self.run_check_err("--file", missing_target)
+        self.assertEqual(code, 2)
+        self.assertIn("tidak ditemukan", err)
+
+        directory_target = os.path.join(self.root, "folder")
+        os.makedirs(directory_target)
+        code, err = self.run_check_err("--file", directory_target)
+        self.assertEqual(code, 2)
+        self.assertIn("berupa direktori", err)
 
 
 if __name__ == "__main__":
