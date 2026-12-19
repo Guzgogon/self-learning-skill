@@ -109,10 +109,11 @@ self-learning/
 │   ├── ledger_export.py        # ekspor seluruh catatan ledger ke halaman Markdown bertabel
 │   ├── ledger_lint.py          # periksa keutuhan catatan ledger
 │   ├── ledger_import.py        # impor catatan dari halaman Markdown bertabel
-│   └── ledger_repair.py        # perbaiki catatan ledger yang rusak tanpa menebak
+│   ├── ledger_repair.py        # perbaiki catatan ledger yang rusak tanpa menebak
+│   └── ledger_merge.py         # gabungkan dua ledger jadi satu berkas tujuan
 └── evals/
     ├── evals.json              # evaluasi untuk Skill ini sendiri
-    └── tests/test_scripts.py   # unit test untuk lima puluh tiga skrip
+    └── tests/test_scripts.py   # unit test untuk lima puluh empat skrip
 
 .github/workflows/test.yml      # jalankan validator + unit test di CI
 
@@ -207,6 +208,7 @@ Kalau agent Anda bukan Claude Code tapi memakai format Agent Skills (API `contai
 | Periksa keutuhan catatan ledger | `python scripts/ledger_lint.py` |
 | Impor ledger dari halaman Markdown bertabel | `python scripts/ledger_import.py laporan/ledger.md` |
 | Perbaiki catatan ledger yang rusak | `python scripts/ledger_repair.py --fix` |
+| Gabungkan dua ledger jadi satu | `python scripts/ledger_merge.py a.jsonl b.jsonl --out gabung.jsonl` |
 | Audit sumber Skill yang kedaluwarsa | `python scripts/source_audit.py ~/.claude/skills` |
 | Gabungkan dua Skill yang tumpang tindih | `python scripts/skill_merge.py <skill-a> <skill-b> --name <nama-baru>` |
 | Uji pemilihan Skill dari deskripsi | `python scripts/selection_eval.py ~/.claude/skills` |

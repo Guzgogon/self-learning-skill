@@ -83,6 +83,7 @@ ledger_export = load_script("ledger_export")
 ledger_lint = load_script("ledger_lint")
 ledger_import = load_script("ledger_import")
 ledger_repair = load_script("ledger_repair")
+ledger_merge = load_script("ledger_merge")
 
 
 def run_quiet(func, *args):
@@ -9786,6 +9787,213 @@ class LedgerRepairTests(unittest.TestCase):
         entries = self.read_entries()
         self.assertEqual([item["id"] for item in entries], [1])
         self.assertEqual(entries[0]["gap"], "pakai  SDK")
+
+
+class LedgerMergeTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.path_a = os.path.join(self.tmp.name, "a.jsonl")
+        self.path_b = os.path.join(self.tmp.name, "b.jsonl")
+        self.out = os.path.join(self.tmp.name, "gabung", "hasil.jsonl")
+
+    def write_entries(self, path, entries):
+        with open(path, "w", encoding="utf-8") as fh:
+            for entry in entries:
+                fh.write(json.dumps(entry) + "\n")
+
+    def read_entries(self, path):
+        with open(path, encoding="utf-8") as fh:
+            return [json.loads(line) for line in fh if line.strip()]
+
+    def entry(self, id_, gap="pakai SDK X", decision="skill",
+              target="pakai-sdk-x", date="2026-12-05", confidence="B",
+              note=""):
+        return {
+            "v": 1, "id": id_, "date": date, "gap": gap,
+            "decision": decision, "target": target, "confidence": confidence,
+            "sources": [], "note": note, "verified": date,
+        }
+
+    def run_merge(self, *extra):
+        return run_quiet(
+            ledger_merge.main,
+            [self.path_a, self.path_b, "--out", self.out] + list(extra),
+        )
+
+    def run_merge_err(self, *extra):
+        err = io.StringIO()
+        with redirect_stdout(io.StringIO()), redirect_stderr(err):
+            code = ledger_merge.main(
+                [self.path_a, self.path_b, "--out", self.out] + list(extra)
+            )
+        return code, err.getvalue()
+
+    # --- menggabungkan dengan id berikutnya ---
+
+    def test_merges_with_next_ids_skips_duplicates_and_reports_conflicts(self):
+        self.write_entries(self.path_a, [
+            self.entry(1),
+            self.entry(2, gap="pakai SDK Y", target="pakai-sdk-y"),
+        ])
+        self.write_entries(self.path_b, [
+            self.entry(1, gap="belajar hal baru", target="baca-pdf"),
+            self.entry(2, gap="pakai SDK Y", target="pakai-sdk-y"),
+            self.entry(7, gap="pakai SDK Z", target="pakai-sdk-z"),
+        ])
+        with open(self.path_a, encoding="utf-8") as fh:
+            before_a = fh.read()
+        with open(self.path_b, encoding="utf-8") as fh:
+            before_b = fh.read()
+
+        code, out = self.run_merge()
+        self.assertEqual(code, 0)
+        self.assertIn(
+            "== Gabung ledger %s dari %s dan %s (2 + 3 catatan)"
+            % (self.out, self.path_a, self.path_b),
+            out,
+        )
+        self.assertIn(
+            "   bentrok: [1] -> [3] 2026-12-05  gap=belajar hal baru  "
+            "decision=skill  target=baca-pdf  confidence=B",
+            out,
+        )
+        self.assertIn("   lewati: [2] kembar dengan [2]", out)
+        self.assertIn(
+            "   tambah: [4] 2026-12-05  gap=pakai SDK Z  "
+            "decision=skill  target=pakai-sdk-z  confidence=B",
+            out,
+        )
+        self.assertIn(
+            "catatan: 2 + 3 | ditambahkan: 2 | bentrok: 1 | "
+            "dilewati: 1 | hasil: 4",
+            out,
+        )
+        self.assertIn("   ditulis: %s" % self.out, out)
+
+        entries = self.read_entries(self.out)
+        self.assertEqual([item["id"] for item in entries], [1, 2, 3, 4])
+        self.assertEqual(entries[1]["gap"], "pakai SDK Y")
+        self.assertEqual(entries[2]["gap"], "belajar hal baru")
+        self.assertEqual(entries[2]["target"], "baca-pdf")
+        self.assertEqual(entries[3]["gap"], "pakai SDK Z")
+        with open(self.path_a, encoding="utf-8") as fh:
+            self.assertEqual(fh.read(), before_a)
+        with open(self.path_b, encoding="utf-8") as fh:
+            self.assertEqual(fh.read(), before_b)
+
+    def test_duplicates_within_second_ledger_and_missing_id(self):
+        self.write_entries(self.path_a, [self.entry(1)])
+        self.write_entries(self.path_b, [
+            self.entry(5, gap="pakai SDK Y", target="pakai-sdk-y"),
+            self.entry(6, gap="pakai SDK Y", target="pakai-sdk-y"),
+            self.entry("", gap="pakai SDK Z", target="pakai-sdk-z"),
+        ])
+        code, out = self.run_merge()
+        self.assertEqual(code, 0)
+        self.assertIn(
+            "   tambah: [2] 2026-12-05  gap=pakai SDK Y  "
+            "decision=skill  target=pakai-sdk-y  confidence=B",
+            out,
+        )
+        self.assertIn("   lewati: [6] kembar dengan [2]", out)
+        self.assertIn(
+            "   tambah: [3] 2026-12-05  gap=pakai SDK Z  "
+            "decision=skill  target=pakai-sdk-z  confidence=B",
+            out,
+        )
+        self.assertIn(
+            "catatan: 1 + 3 | ditambahkan: 2 | bentrok: 0 | "
+            "dilewati: 1 | hasil: 3",
+            out,
+        )
+        entries = self.read_entries(self.out)
+        self.assertEqual([item["id"] for item in entries], [1, 2, 3])
+
+    # --- --check, --force, dan ketahanan ---
+
+    def test_check_reports_plan_without_writing(self):
+        self.write_entries(self.path_a, [self.entry(1)])
+        self.write_entries(self.path_b, [
+            self.entry(2, gap="pakai SDK Y", target="pakai-sdk-y"),
+        ])
+        code, out = self.run_merge("--check")
+        self.assertEqual(code, 0)
+        self.assertIn(
+            "   tambah: [2] 2026-12-05  gap=pakai SDK Y  "
+            "decision=skill  target=pakai-sdk-y  confidence=B",
+            out,
+        )
+        self.assertIn(
+            "catatan: 1 + 1 | ditambahkan: 1 | bentrok: 0 | "
+            "dilewati: 0 | hasil: 2",
+            out,
+        )
+        self.assertIn("   akan ditulis: %s" % self.out, out)
+        self.assertIn("   --check: tidak ada berkas yang ditulis", out)
+        self.assertFalse(os.path.exists(self.out))
+
+    def test_refuses_existing_destination_without_force(self):
+        self.write_entries(self.path_a, [self.entry(1)])
+        self.write_entries(self.path_b, [
+            self.entry(2, gap="pakai SDK Y", target="pakai-sdk-y"),
+        ])
+        os.makedirs(os.path.dirname(self.out), exist_ok=True)
+        self.write_entries(
+            self.out, [self.entry(9, gap="pakai SDK lama", target="pakai-sdk-lama")]
+        )
+        code, err = self.run_merge_err()
+        self.assertEqual(code, 2)
+        self.assertIn("ERROR ledger tujuan sudah ada", err)
+        self.assertIn(self.out, err)
+        self.assertIn("--force", err)
+        entries = self.read_entries(self.out)
+        self.assertEqual([item["id"] for item in entries], [9])
+
+    def test_force_overwrites_existing_destination(self):
+        self.write_entries(self.path_a, [self.entry(1)])
+        self.write_entries(self.path_b, [
+            self.entry(2, gap="pakai SDK Y", target="pakai-sdk-y"),
+        ])
+        os.makedirs(os.path.dirname(self.out), exist_ok=True)
+        self.write_entries(
+            self.out, [self.entry(9, gap="pakai SDK lama", target="pakai-sdk-lama")]
+        )
+        code, out = self.run_merge("--force")
+        self.assertEqual(code, 0)
+        self.assertIn("   ditulis: %s" % self.out, out)
+        entries = self.read_entries(self.out)
+        self.assertEqual([item["id"] for item in entries], [1, 2])
+        self.assertEqual(entries[1]["gap"], "pakai SDK Y")
+
+    def test_missing_ledgers_fail(self):
+        missing = os.path.join(self.tmp.name, "tidak-ada.jsonl")
+        self.write_entries(self.path_b, [self.entry(1)])
+        err = io.StringIO()
+        with redirect_stdout(io.StringIO()), redirect_stderr(err):
+            code = ledger_merge.main([missing, self.path_b, "--out", self.out])
+        self.assertEqual(code, 2)
+        self.assertIn("ERROR ledger tidak ditemukan", err.getvalue())
+        self.assertIn(missing, err.getvalue())
+
+        self.write_entries(self.path_a, [self.entry(1)])
+        err = io.StringIO()
+        with redirect_stdout(io.StringIO()), redirect_stderr(err):
+            code = ledger_merge.main([self.path_a, missing, "--out", self.out])
+        self.assertEqual(code, 2)
+        self.assertIn("ERROR ledger tidak ditemukan", err.getvalue())
+        self.assertFalse(os.path.exists(self.out))
+
+    def test_write_failure_returns_1(self):
+        self.write_entries(self.path_a, [self.entry(1)])
+        self.write_entries(self.path_b, [
+            self.entry(2, gap="pakai SDK Y", target="pakai-sdk-y"),
+        ])
+        os.makedirs(os.path.dirname(self.out), exist_ok=True)
+        os.makedirs(self.out + ".tmp")
+        code, err = self.run_merge_err()
+        self.assertEqual(code, 1)
+        self.assertIn("ERROR gagal menulis", err)
 
 
 class LedgerImportTests(unittest.TestCase):
