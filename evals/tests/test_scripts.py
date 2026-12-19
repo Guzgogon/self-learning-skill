@@ -9319,6 +9319,94 @@ class LedgerExportTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn("Ledger: %s (2 catatan)" % self.path, out)
 
+    # --- --from dan --to membatasi tabel ---
+
+    def write_range_entries(self):
+        self.write_entries([
+            self.entry(1, gap="pakai SDK X", date="2026-11-05"),
+            self.entry(2, gap="membaca PDF", target="baca-pdf",
+                       date="2026-12-02"),
+            self.entry(3, gap="endpoint berubah", decision="patch",
+                       date="2026-12-10", confidence="A"),
+            self.entry(4, gap="tanpa tanggal", decision="none", target="",
+                       date=""),
+        ])
+        with open(self.path, encoding="utf-8") as fh:
+            entries = [json.loads(line) for line in fh if line.strip()]
+        entries[3]["verified"] = ""
+        self.write_entries(entries)
+
+    def test_range_filters_entries_inclusive(self):
+        self.write_range_entries()
+        code, out = self.run_export("--from", "2026-12-01",
+                                    "--to", "2026-12-31")
+        self.assertEqual(code, 0)
+        self.assertIn("Ledger: %s (2 catatan)" % self.path, out)
+        self.assertIn("| 2 | 2026-12-02 |", out)
+        self.assertIn("| 3 | 2026-12-10 |", out)
+        self.assertNotIn("| 1 |", out)
+        self.assertNotIn("| 4 |", out)
+
+        code, out = self.run_export("--from", "2026-12-02",
+                                    "--to", "2026-12-10")
+        self.assertEqual(code, 0)
+        self.assertIn("Ledger: %s (2 catatan)" % self.path, out)
+        self.assertIn("| 2 | 2026-12-02 |", out)
+        self.assertIn("| 3 | 2026-12-10 |", out)
+
+    def test_only_one_bound_or_no_bounds(self):
+        self.write_range_entries()
+        code, out = self.run_export("--from", "2026-12-05")
+        self.assertEqual(code, 0)
+        self.assertIn("Ledger: %s (1 catatan)" % self.path, out)
+        self.assertIn("| 3 | 2026-12-10 |", out)
+        self.assertNotIn("| 2 |", out)
+
+        code, out = self.run_export("--to", "2026-11-30")
+        self.assertEqual(code, 0)
+        self.assertIn("Ledger: %s (1 catatan)" % self.path, out)
+        self.assertIn("| 1 | 2026-11-05 |", out)
+        self.assertNotIn("| 3 |", out)
+
+        code, out = self.run_export()
+        self.assertEqual(code, 0)
+        self.assertIn("Ledger: %s (4 catatan)" % self.path, out)
+        self.assertIn("| 4 |", out)
+
+    def test_invalid_reversed_bounds_fail(self):
+        self.write_range_entries()
+        for flag, value in (("--from", "12-2026"), ("--to", "2026-13-01"),
+                            ("--from", "2026/12/01")):
+            code, err = self.run_export_err(flag, value)
+            self.assertEqual(code, 2, value)
+            self.assertIn("ERROR tanggal %s tidak sah" % flag, err)
+            self.assertIn(value, err)
+            self.assertIn("YYYY-MM-DD", err)
+
+        code, err = self.run_export_err("--from", "2026-12-31",
+                                        "--to", "2026-12-01")
+        self.assertEqual(code, 2)
+        self.assertIn("ERROR batas terbalik", err)
+        self.assertIn("2026-12-31", err)
+        self.assertIn("2026-12-01", err)
+
+    def test_range_without_matches_with_out(self):
+        self.write_range_entries()
+        target = os.path.join(self.tmp.name, "kosong.md")
+        code, out = self.run_export("--from", "2025-01-01",
+                                    "--to", "2025-12-31", "--out", target)
+        self.assertEqual(code, 0)
+        self.assertIn("Ekspor ledger: 0 catatan", out)
+        with open(target, encoding="utf-8") as fh:
+            text = fh.read()
+        self.assertIn("Ledger: %s (0 catatan)" % self.path, text)
+        self.assertIn(
+            "| id | tanggal | keputusan | target | keyakinan | celah | catatan |",
+            text,
+        )
+        self.assertNotIn("| 1 |", text)
+        self.assertEqual(len(text.strip().split("\n")), 6)
+
 
 class LedgerLintTests(unittest.TestCase):
     def setUp(self):

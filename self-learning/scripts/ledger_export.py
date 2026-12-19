@@ -3,27 +3,36 @@
 
 Pemakaian:
     python scripts/ledger_export.py [--file LEDGER] [--out BERKAS.md]
+                                    [--from YYYY-MM-DD] [--to YYYY-MM-DD]
 
 Halaman Markdown memuat judul, baris ledger, lalu tabel dengan kolom id,
 tanggal, keputusan, target, keyakinan, celah, dan catatan — satu baris per
 catatan, urut seperti di ledger. Tanda pipa di dalam sel di-escape agar tabel
 tetap utuh; sel kosong ditulis `-`.
 
+Dengan --from dan/atau --to, tabel hanya memuat catatan yang tanggalnya di
+antara kedua batas (inklusif, format YYYY-MM-DD, batas boleh salah satu atau
+keduanya); entri tanpa tanggal yang sah tidak masuk rentang. Tanpa batas, tabel
+tetap memuat seluruh catatan seperti biasa.
+
 Tanpa --out, halaman Markdown dicetak ke stdout. Dengan --out, halaman ditulis
 ke berkas itu, direktori induknya dibuat bila belum ada, lalu direktori tujuan
 disebut di layar.
 
 Ledger hanya dibaca; keterangan yang bukan JSON sah dilewati (dengan peringatan
-di stderr). Ledger yang tidak ada digagalkan dengan kode keluar 2, berkas tujuan
-yang gagal ditulis kode keluar 1. Hanya stdlib; Python 3.8+.
+di stderr). Ledger yang tidak ada, tanggal batas yang tidak sah, dan batas
+terbalik digagalkan dengan kode keluar 2; berkas tujuan yang gagal ditulis kode
+keluar 1. Hanya stdlib; Python 3.8+.
 """
 
 import argparse
 import importlib.util
 import os
+import re
 import sys
 
 COLUMNS = ("id", "tanggal", "keputusan", "target", "keyakinan", "celah", "catatan")
+DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 
 def load_sibling(name):
@@ -88,7 +97,65 @@ def write_page(target, text):
     return True
 
 
+# -------------------------------------------------------------------- rentang
+
+
+def parse_bound(value, flag):
+    """Kembalikan (tanggal, None) atau (None, pesan galat)."""
+    if value is None:
+        return None, None
+    text = " ".join(str(value).split())
+    if not DATE_RE.match(text) or ledger.parse_date(text) is None:
+        return None, "ERROR tanggal %s tidak sah: %s (pakai YYYY-MM-DD)" % (
+            flag,
+            value,
+        )
+    return ledger.parse_date(text), None
+
+
+def entry_date(entry):
+    """Tanggal ISO entri dari `date`, lalu `verified`; None bila tidak sah."""
+    for field in ("date", "verified"):
+        parsed = ledger.parse_date(entry.get(field))
+        if parsed is not None:
+            return parsed
+    return None
+
+
+def in_range(entries, start, end):
+    """Catatan bertanggal di antara start dan end (inklusif), urut seperti di ledger."""
+    picked = []
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        parsed = entry_date(entry)
+        if parsed is None:
+            continue
+        if start is not None and parsed < start:
+            continue
+        if end is not None and parsed > end:
+            continue
+        picked.append(entry)
+    return picked
+
+
 def cmd_export(args):
+    start, problem = parse_bound(args.from_date, "--from")
+    if problem:
+        print(problem, file=sys.stderr)
+        return 2
+    end, problem = parse_bound(args.to_date, "--to")
+    if problem:
+        print(problem, file=sys.stderr)
+        return 2
+    if start is not None and end is not None and start > end:
+        print(
+            "ERROR batas terbalik: --from %s lebih dari --to %s"
+            % (start.isoformat(), end.isoformat()),
+            file=sys.stderr,
+        )
+        return 2
+
     path = args.file or ledger.default_path()
     if not os.path.isfile(path):
         print("ERROR ledger tidak ditemukan: %s" % path, file=sys.stderr)
@@ -98,6 +165,8 @@ def cmd_export(args):
     if not entries:
         print("Belum ada catatan di %s" % path)
         return 0
+    if start is not None or end is not None:
+        entries = in_range(entries, start, end)
 
     text = render_export(path, entries)
     if not args.out:
@@ -123,6 +192,16 @@ def build_parser():
     parser.add_argument(
         "--out",
         help="tulis halaman Markdown ke berkas ini (default: cetak ke stdout)",
+    )
+    parser.add_argument(
+        "--from",
+        dest="from_date",
+        help="batas awal tanggal, format YYYY-MM-DD (inklusif)",
+    )
+    parser.add_argument(
+        "--to",
+        dest="to_date",
+        help="batas akhir tanggal, format YYYY-MM-DD (inklusif)",
     )
     return parser
 
