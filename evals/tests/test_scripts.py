@@ -70,6 +70,7 @@ archive_list = load_script("archive_list")
 help_all = load_script("help_all")
 skill_replace = load_script("skill_replace")
 release_publish = load_script("release_publish")
+ci_fix = load_script("ci_fix")
 
 
 def run_quiet(func, *args):
@@ -7362,6 +7363,206 @@ class ReleasePublishTests(unittest.TestCase):
             )
         self.assertEqual(code, 2)
         self.assertIn("bukan direktori", err.getvalue())
+
+
+class CiFixTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = self.tmp.name
+        self.library = os.path.join(self.root, "pustaka")
+        os.makedirs(self.library)
+        self.target = os.path.join(self.root, "README.md")
+
+    def write_skill(self, name, description="Mengekstrak teks dari PDF.",
+                    links=None, reference=None):
+        skill_dir = os.path.join(self.library, name)
+        os.makedirs(skill_dir, exist_ok=True)
+        body = [
+            "---",
+            "name: %s" % name,
+            "description: %s" % description,
+            "---",
+            "",
+            "# %s" % name.title(),
+            "",
+        ]
+        for link in links or []:
+            body.append(link)
+        with open(os.path.join(skill_dir, "SKILL.md"), "w", encoding="utf-8") as fh:
+            fh.write("\n".join(body) + "\n")
+        for rel, content in (reference or {}).items():
+            path = os.path.join(skill_dir, "reference", rel)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write(content)
+        return skill_dir
+
+    def write_target(self, markers=True):
+        content = ["# Proyek", "", "Teks atas."]
+        if markers:
+            content += [catalog_insert.START_MARKER, catalog_insert.END_MARKER]
+        content.append("## Bagian lain")
+        with open(self.target, "w", encoding="utf-8") as fh:
+            fh.write("\n".join(content) + "\n")
+
+    def read(self, path):
+        with open(path, encoding="utf-8") as fh:
+            return fh.read()
+
+    def insert_catalog(self):
+        return run_quiet(
+            catalog_insert.main, [self.library, "--file", self.target]
+        )
+
+    def run_fix(self, *extra):
+        return run_quiet(ci_fix.main, [self.library] + list(extra))
+
+    def run_fix_err(self, *extra):
+        err = io.StringIO()
+        with redirect_stdout(io.StringIO()), redirect_stderr(err):
+            code = ci_fix.main([self.library] + list(extra))
+        return code, err.getvalue()
+
+    # --- ganti tautan lalu perbarui katalog ---
+
+    def test_fixes_links_and_updates_catalog(self):
+        skill_dir = self.write_skill(
+            "baca-pdf",
+            links=["Lihat [k](reference/kuirk.md)."],
+            reference={"kuirk-csv.md": "kuirk csv\n"},
+        )
+        self.write_target()
+        reference_before = self.read(
+            os.path.join(skill_dir, "reference", "kuirk-csv.md")
+        )
+
+        code, out = self.run_fix("--file", self.target)
+        self.assertEqual(code, 0)
+        self.assertIn("== Perbaiki %s" % self.library, out)
+        self.assertIn("   lulus: ganti tautan", out)
+        self.assertIn("   lulus: perbarui katalog %s" % self.target, out)
+        self.assertIn("   langkah: 2 | lulus: 2 | gagal: 0", out)
+
+        skill_text = self.read(os.path.join(skill_dir, "SKILL.md"))
+        self.assertIn("[k](reference/kuirk-csv.md)", skill_text)
+        self.assertNotIn("reference/kuirk.md)", skill_text)
+        self.assertEqual(
+            self.read(os.path.join(skill_dir, "reference", "kuirk-csv.md")),
+            reference_before,
+        )
+        self.assertIn("# Katalog Skill", self.read(self.target))
+        self.assertIn("| baca-pdf |", self.read(self.target))
+
+    # --- tanpa --file hanya mengganti tautan ---
+
+    def test_without_file_only_fixes_links(self):
+        skill_dir = self.write_skill(
+            "baca-pdf",
+            links=["Lihat [k](reference/kuirk.md)."],
+            reference={"kuirk-csv.md": "kuirk csv\n"},
+        )
+        self.write_target()
+
+        code, out = self.run_fix()
+        self.assertEqual(code, 0)
+        self.assertIn("   lulus: ganti tautan", out)
+        self.assertNotIn("katalog", out)
+        self.assertIn("   langkah: 1 | lulus: 1 | gagal: 0", out)
+        self.assertIn(
+            "[k](reference/kuirk-csv.md)",
+            self.read(os.path.join(skill_dir, "SKILL.md")),
+        )
+        self.assertNotIn("# Katalog Skill", self.read(self.target))
+
+    # --- --check hanya melaporkan rencana ---
+
+    def test_check_reports_plan_without_writing(self):
+        skill_dir = self.write_skill(
+            "baca-pdf",
+            links=["Lihat [k](reference/kuirk.md)."],
+            reference={"kuirk-csv.md": "kuirk csv\n"},
+        )
+        self.write_target()
+        skill_md = os.path.join(skill_dir, "SKILL.md")
+        skill_before = self.read(skill_md)
+        target_before = self.read(self.target)
+        os.utime(skill_md, (1000000000, 1000000000))
+        os.utime(self.target, (1000000000, 1000000000))
+
+        code, out = self.run_fix("--file", self.target, "--check")
+        self.assertEqual(code, 0)
+        self.assertIn("   lulus: ganti tautan", out)
+        self.assertIn("   lulus: perbarui katalog %s" % self.target, out)
+        self.assertIn("   langkah: 2 | lulus: 2 | gagal: 0", out)
+        self.assertEqual(self.read(skill_md), skill_before)
+        self.assertEqual(self.read(self.target), target_before)
+        self.assertEqual(os.stat(skill_md).st_mtime, 1000000000)
+        self.assertEqual(os.stat(self.target).st_mtime, 1000000000)
+
+        code, out = self.run_fix("--file", self.target)
+        self.assertEqual(code, 0)
+        self.assertIn("[k](reference/kuirk-csv.md)", self.read(skill_md))
+        self.assertIn("# Katalog Skill", self.read(self.target))
+
+    # --- masukan salah gagal dengan pesan jelas ---
+
+    def test_bad_library_and_bad_catalog_markers(self):
+        skill_dir = self.write_skill(
+            "baca-pdf",
+            links=["Lihat [k](reference/kuirk.md)."],
+            reference={"kuirk-csv.md": "kuirk csv\n"},
+        )
+        skill_md = os.path.join(skill_dir, "SKILL.md")
+        skill_before = self.read(skill_md)
+        self.write_target(markers=False)
+
+        code, err = self.run_fix_err("--file", self.target)
+        self.assertEqual(code, 2)
+        self.assertIn("penanda tidak sah", err)
+        self.assertEqual(self.read(skill_md), skill_before)
+
+        missing = os.path.join(self.root, "tidak-ada.md")
+        code, err = self.run_fix_err("--file", missing)
+        self.assertEqual(code, 2)
+        self.assertIn("tidak ditemukan", err)
+
+        directory_target = os.path.join(self.root, "folder.md")
+        os.makedirs(directory_target)
+        code, err = self.run_fix_err("--file", directory_target)
+        self.assertEqual(code, 2)
+        self.assertIn("berupa direktori", err)
+
+        missing_library = os.path.join(self.root, "tidak-ada")
+        err = io.StringIO()
+        with redirect_stdout(io.StringIO()), redirect_stderr(err):
+            code = ci_fix.main([missing_library])
+        self.assertEqual(code, 2)
+        self.assertIn("bukan direktori", err.getvalue())
+
+    # --- tautan tanpa usulan tetap lulus; katalog mutakhir tidak ditulis ---
+
+    def test_unfixable_link_and_current_catalog_still_pass(self):
+        skill_dir = self.write_skill(
+            "baca-pdf",
+            links=["Lihat [x](docs/xyz.md)."],
+        )
+        self.write_target()
+        self.assertEqual(self.insert_catalog()[0], 0)
+        skill_before = self.read(os.path.join(skill_dir, "SKILL.md"))
+        target_before = self.read(self.target)
+        os.utime(self.target, (1000000000, 1000000000))
+
+        code, out = self.run_fix("--file", self.target)
+        self.assertEqual(code, 0)
+        self.assertIn("   lulus: ganti tautan", out)
+        self.assertIn("   lulus: perbarui katalog %s" % self.target, out)
+        self.assertIn("   langkah: 2 | lulus: 2 | gagal: 0", out)
+        self.assertEqual(
+            self.read(os.path.join(skill_dir, "SKILL.md")), skill_before
+        )
+        self.assertEqual(self.read(self.target), target_before)
+        self.assertEqual(os.stat(self.target).st_mtime, 1000000000)
 
 
 if __name__ == "__main__":
