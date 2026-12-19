@@ -2,7 +2,7 @@
 """Periksa keutuhan catatan ledger.
 
 Pemakaian:
-    python scripts/ledger_lint.py [--file LEDGER]
+    python scripts/ledger_lint.py [--file LEDGER] [--out BERKAS.md]
 
 Skrip membaca ledger lalu mencetak temuan per catatan urut id:
   - id ganda
@@ -12,9 +12,13 @@ Skrip membaca ledger lalu mencetak temuan per catatan urut id:
   - entri tanpa target padahal keputusannya skill, patch, atau memory
 
 Baris yang bukan JSON sah dilewati dengan peringatan ke stderr. Akhirnya dicetak
-ringkasan jumlah catatan dan temuan. Skrip hanya membaca; tidak ada berkas yang
-ditulis atau diubah. Ledger yang tidak ada digagalkan dengan kode keluar 2. Hanya
-stdlib; Python 3.8+.
+ringkasan jumlah catatan dan temuan. Dengan --out, temuan yang sama ditulis
+sebagai berkas Markdown (judul, baris ledger dengan jumlah catatan dan temuan,
+satu butir per temuan `- [<id>] <pesan>`, lalu bagian `## Ringkasan`);
+direktori induknya dibuat bila belum ada. Keluaran stdout tetap sama, baik
+dengan maupun tanpa --out. Skrip hanya membaca ledger; tidak ada catatan yang
+ditulis atau diubah. Ledger yang tidak ada digagalkan dengan kode keluar 2,
+berkas tujuan yang gagal ditulis kode keluar 1. Hanya stdlib; Python 3.8+.
 """
 
 import argparse
@@ -125,18 +129,60 @@ def cmd_lint(args):
             first_by_id[key] = entry
 
     print("== Periksa ledger %s (%d catatan)" % (path, len(entries)))
-    total = 0
+    findings = []
     for entry in ordered(records):
         for finding in checks_for(entry, first_by_id):
-            total += 1
-            print("   [%s] %s" % (shown_id(entry), finding))
+            findings.append((shown_id(entry), finding))
+    total = len(findings)
+    for entry_id, finding in findings:
+        print("   [%s] %s" % (entry_id, finding))
     if total == 0:
         print("   tidak ada temuan")
 
     print("")
     print("== Ringkasan")
     print("   catatan: %d | temuan: %d" % (len(entries), total))
+
+    if args.out:
+        text = render_markdown(path, len(entries), findings)
+        if not write_markdown(args.out, text):
+            return 1
     return 0
+
+
+def render_markdown(path, total_entries, findings):
+    """Teks Markdown temuan pemeriksaan ledger, sama dengan laporan stdout."""
+    lines = [
+        "# Periksa Ledger",
+        "",
+        "Ledger: %s (%d catatan, %d temuan)"
+        % (path, total_entries, len(findings)),
+        "",
+    ]
+    if not findings:
+        lines += ["tidak ada temuan", ""]
+    for entry_id, finding in findings:
+        lines.append("- [%s] %s" % (entry_id, finding))
+    if findings:
+        lines.append("")
+    lines += [
+        "## Ringkasan",
+        "",
+        "catatan: %d | temuan: %d" % (total_entries, len(findings)),
+    ]
+    return "\n".join(lines) + "\n"
+
+
+def write_markdown(target, text):
+    try:
+        parent = os.path.dirname(os.path.abspath(target))
+        os.makedirs(parent, exist_ok=True)
+        with open(target, "w", encoding="utf-8") as fh:
+            fh.write(text)
+    except OSError as exc:
+        print("ERROR gagal menulis %s: %s" % (target, exc), file=sys.stderr)
+        return False
+    return True
 
 
 def build_parser():
@@ -145,6 +191,10 @@ def build_parser():
     )
     parser.add_argument(
         "--file", help="lokasi ledger (default: .learning/ledger.jsonl)"
+    )
+    parser.add_argument(
+        "--out",
+        help="tulis laporan Markdown ke berkas ini (direktori induk dibuat bila belum ada)",
     )
     return parser
 

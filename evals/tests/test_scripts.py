@@ -9538,6 +9538,69 @@ class LedgerLintTests(unittest.TestCase):
         with open(self.path, encoding="utf-8") as fh:
             self.assertEqual(fh.read(), before)
 
+    # --- --out menulis laporan Markdown ---
+
+    def test_out_writes_markdown_and_keeps_stdout(self):
+        self.write_entries([
+            self.entry(1, gap=""),
+            self.entry(1, gap="pakai SDK Y"),
+            self.entry(2, target=""),
+            self.entry(3, confidence="Z"),
+            self.entry(4),
+        ])
+        code, plain = self.run_lint()
+        self.assertEqual(code, 0)
+
+        target = os.path.join(self.tmp.name, "laporan", "dalam", "temuan.md")
+        code, out = self.run_lint("--out", target)
+        self.assertEqual(code, 0)
+        self.assertEqual(out, plain)
+
+        self.assertTrue(os.path.isfile(target))
+        with open(target, encoding="utf-8") as fh:
+            text = fh.read()
+        self.assertTrue(text.startswith("# Periksa Ledger\n"))
+        self.assertIn(
+            "Ledger: %s (5 catatan, 4 temuan)" % self.path, text
+        )
+        self.assertIn("- [1] gap kosong", text)
+        self.assertIn("- [1] id ganda (dengan [1])", text)
+        self.assertIn("- [2] target kosong untuk decision skill", text)
+        self.assertIn("- [3] confidence tidak sah: Z", text)
+        self.assertNotIn("- [4]", text)
+        self.assertIn("## Ringkasan", text)
+        self.assertIn("catatan: 5 | temuan: 4", text)
+
+    def test_out_with_no_findings(self):
+        self.write_entries([
+            self.entry(1),
+            self.entry(2, decision="memory", target="env:python",
+                       confidence="C"),
+            self.entry(3, decision="none", target="", confidence="U",
+                       date=""),
+        ])
+        target = os.path.join(self.tmp.name, "bersih.md")
+        code, _ = self.run_lint("--out", target)
+        self.assertEqual(code, 0)
+        with open(target, encoding="utf-8") as fh:
+            text = fh.read()
+        self.assertIn("Ledger: %s (3 catatan, 0 temuan)" % self.path, text)
+        self.assertIn("tidak ada temuan", text)
+        self.assertNotIn("- [1]", text)
+        self.assertIn("catatan: 3 | temuan: 0", text)
+
+    def test_out_write_failure_returns_1(self):
+        self.write_entries([self.entry(1, gap="")])
+        directory = os.path.join(self.tmp.name, "tujuan-adalah-direktori")
+        os.makedirs(directory)
+        err = io.StringIO()
+        out = io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            code = ledger_lint.main(["--file", self.path, "--out", directory])
+        self.assertEqual(code, 1)
+        self.assertIn("ERROR gagal menulis", err.getvalue())
+        self.assertIn("== Periksa ledger", out.getvalue())
+
 
 class LedgerImportTests(unittest.TestCase):
     def setUp(self):
