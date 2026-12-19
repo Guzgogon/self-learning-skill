@@ -68,6 +68,7 @@ skill_archive = load_script("skill_archive")
 skill_restore = load_script("skill_restore")
 archive_list = load_script("archive_list")
 help_all = load_script("help_all")
+skill_replace = load_script("skill_replace")
 
 
 def run_quiet(func, *args):
@@ -7001,6 +7002,192 @@ class HelpAllTests(unittest.TestCase):
         self.assertIn("validate_skill.py", out)
         self.assertIn("help_all.py", out)
         self.assertIn("   skrip: ", out)
+
+
+class SkillReplaceTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = self.tmp.name
+        self.library = os.path.join(self.root, "pustaka")
+        os.makedirs(self.library)
+
+    def write_skill(self, name, description="Skill contoh.", text=None,
+                    reference=None, evals=None, extra=None):
+        skill_dir = os.path.join(self.library, name)
+        os.makedirs(skill_dir, exist_ok=True)
+        content = "---\nname: %s\ndescription: %s\n---\n\n# %s\n" % (
+            name, description, name.title(),
+        )
+        if text:
+            content += text
+        with open(os.path.join(skill_dir, "SKILL.md"), "w", encoding="utf-8") as fh:
+            fh.write(content)
+        for rel, body in (reference or {}).items():
+            path = os.path.join(skill_dir, "reference", rel)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write(body)
+        if evals is not None:
+            os.makedirs(os.path.join(skill_dir, "evals"), exist_ok=True)
+            with open(
+                os.path.join(skill_dir, "evals", "evals.json"), "w",
+                encoding="utf-8",
+            ) as fh:
+                fh.write(evals)
+        if extra is not None:
+            with open(
+                os.path.join(skill_dir, extra[0]), "w", encoding="utf-8"
+            ) as fh:
+                fh.write(extra[1])
+        return skill_dir
+
+    def read(self, path):
+        with open(path, encoding="utf-8") as fh:
+            return fh.read()
+
+    def run_replace(self, *extra):
+        return run_quiet(skill_replace.main, [self.library] + list(extra))
+
+    def run_replace_err(self, *extra):
+        err = io.StringIO()
+        with redirect_stdout(io.StringIO()), redirect_stderr(err):
+            code = skill_replace.main([self.library] + list(extra))
+        return code, err.getvalue()
+
+    # --- mengganti teks dan melaporkan per Skill ---
+
+    def test_replaces_text_in_skill_files_and_reports(self):
+        skill_dir = self.write_skill(
+            "baca-pdf",
+            text="Teks lama sekali, lama.\n",
+            reference={"kuirk.md": "isi lama\n"},
+            extra=("catatan.txt", "lama di luar\n"),
+        )
+        other_dir = self.write_skill("kompres-pdf", text="Satu lama.\n")
+
+        code, out = self.run_replace("--from", "lama", "--to", "baru")
+        self.assertEqual(code, 0)
+        self.assertIn("== Ganti teks %s (2 Skill)" % self.library, out)
+        self.assertIn("== baca-pdf", out)
+        self.assertIn("   diganti: SKILL.md (2 penggantian)", out)
+        self.assertIn("   diganti: reference/kuirk.md (1 penggantian)", out)
+        self.assertIn("== kompres-pdf", out)
+        self.assertIn("   diganti: SKILL.md (1 penggantian)", out)
+        self.assertIn(
+            "   Skill: 2 | berkas: 3 | penggantian: 4 | ditulis: 3", out
+        )
+        self.assertLess(out.index("== baca-pdf"), out.index("== kompres-pdf"))
+
+        skill_text = self.read(os.path.join(skill_dir, "SKILL.md"))
+        self.assertIn("Teks baru sekali, baru.", skill_text)
+        self.assertNotIn("lama", skill_text)
+        self.assertEqual(
+            self.read(os.path.join(skill_dir, "reference", "kuirk.md")),
+            "isi baru\n",
+        )
+        self.assertEqual(
+            self.read(os.path.join(skill_dir, "catatan.txt")),
+            "lama di luar\n",
+        )
+        self.assertIn(
+            "Satu baru.",
+            self.read(os.path.join(other_dir, "SKILL.md")),
+        )
+
+    # --- --check melaporkan rencana tanpa menulis ---
+
+    def test_check_reports_plan_without_writing(self):
+        skill_dir = self.write_skill("baca-pdf", text="Satu lama.\n")
+        skill_md = os.path.join(skill_dir, "SKILL.md")
+        before = self.read(skill_md)
+        os.utime(skill_md, (1000000000, 1000000000))
+
+        code, out = self.run_replace(
+            "--from", "lama", "--to", "baru", "--check"
+        )
+        self.assertEqual(code, 1)
+        self.assertIn("   akan diganti: SKILL.md (1 penggantian)", out)
+        self.assertIn(
+            "   Skill: 1 | berkas: 1 | penggantian: 1 | akan ditulis: 1", out
+        )
+        self.assertIn("   --check: tidak ada berkas yang ditulis", out)
+        self.assertEqual(self.read(skill_md), before)
+        self.assertEqual(os.stat(skill_md).st_mtime, 1000000000)
+
+        code, out = self.run_replace("--from", "lama", "--to", "baru")
+        self.assertEqual(code, 0)
+        self.assertIn("   diganti: SKILL.md (1 penggantian)", out)
+        self.assertNotIn("akan diganti", out)
+        self.assertNotIn("--check", out)
+        self.assertIn("Satu baru.", self.read(skill_md))
+
+    # --- teks yang sama tidak menulis ulang berkas ---
+
+    def test_same_text_does_not_rewrite_files(self):
+        skill_dir = self.write_skill("sama", text="Ada lama.\n")
+        skill_md = os.path.join(skill_dir, "SKILL.md")
+        before = self.read(skill_md)
+        os.utime(skill_md, (1000000000, 1000000000))
+
+        code, out = self.run_replace("--from", "lama", "--to", "lama")
+        self.assertEqual(code, 0)
+        self.assertIn("   tidak ada teks yang diganti", out)
+        self.assertIn(
+            "   Skill: 1 | berkas: 0 | penggantian: 0 | ditulis: 0", out
+        )
+        self.assertEqual(self.read(skill_md), before)
+        self.assertEqual(os.stat(skill_md).st_mtime, 1000000000)
+
+    # --- Skill tanpa teks yang cocok tidak ditulis ulang ---
+
+    def test_skill_without_match_is_not_listed_or_rewritten(self):
+        clean_dir = self.write_skill("bersih", text="Tidak ada apa-apa.\n")
+        self.write_skill("kotor", text="Ada lama.\n")
+        clean_md = os.path.join(clean_dir, "SKILL.md")
+        clean_before = self.read(clean_md)
+        os.utime(clean_md, (1000000000, 1000000000))
+
+        code, out = self.run_replace("--from", "lama", "--to", "baru")
+        self.assertEqual(code, 0)
+        self.assertIn("== kotor", out)
+        self.assertNotIn("== bersih", out)
+        self.assertIn(
+            "   Skill: 2 | berkas: 1 | penggantian: 1 | ditulis: 1", out
+        )
+        self.assertEqual(self.read(clean_md), clean_before)
+        self.assertEqual(os.stat(clean_md).st_mtime, 1000000000)
+
+    # --- pustaka kosong dan masukan salah ---
+
+    def test_empty_library_and_bad_inputs(self):
+        code, out = self.run_replace("--from", "lama", "--to", "baru")
+        self.assertEqual(code, 0)
+        self.assertIn("== Ganti teks %s (0 Skill)" % self.library, out)
+        self.assertIn("   tidak ada teks yang diganti", out)
+        self.assertIn(
+            "   Skill: 0 | berkas: 0 | penggantian: 0 | ditulis: 0", out
+        )
+
+        code, err = self.run_replace_err("--from", "", "--to", "baru")
+        self.assertEqual(code, 2)
+        self.assertIn("tidak boleh kosong", err)
+
+        missing = os.path.join(self.root, "tidak-ada")
+        err = io.StringIO()
+        with redirect_stdout(io.StringIO()), redirect_stderr(err):
+            code = skill_replace.main([missing, "--from", "a", "--to", "b"])
+        self.assertEqual(code, 2)
+        self.assertIn("bukan direktori", err.getvalue())
+
+        not_dir = os.path.join(self.root, "berkas.md")
+        with open(not_dir, "w", encoding="utf-8") as fh:
+            fh.write("bukan direktori\n")
+        err = io.StringIO()
+        with redirect_stdout(io.StringIO()), redirect_stderr(err):
+            code = skill_replace.main([not_dir, "--from", "a", "--to", "b"])
+        self.assertEqual(code, 2)
+        self.assertIn("bukan direktori", err.getvalue())
 
 
 if __name__ == "__main__":
