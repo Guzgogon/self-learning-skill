@@ -71,6 +71,7 @@ help_all = load_script("help_all")
 skill_replace = load_script("skill_replace")
 release_publish = load_script("release_publish")
 ci_fix = load_script("ci_fix")
+skill_copy = load_script("skill_copy")
 
 
 def run_quiet(func, *args):
@@ -7563,6 +7564,242 @@ class CiFixTests(unittest.TestCase):
         )
         self.assertEqual(self.read(self.target), target_before)
         self.assertEqual(os.stat(self.target).st_mtime, 1000000000)
+
+
+class SkillCopyTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = self.tmp.name
+        self.source = os.path.join(self.root, "pustaka-asal")
+        self.destination = os.path.join(self.root, "pustaka-tujuan")
+        os.makedirs(self.source)
+        os.makedirs(self.destination)
+
+    def write_skill(self, library, name, description="Skill contoh.",
+                    reference=None, extra=None):
+        skill_dir = os.path.join(library, name)
+        os.makedirs(skill_dir, exist_ok=True)
+        with open(os.path.join(skill_dir, "SKILL.md"), "w", encoding="utf-8") as fh:
+            fh.write(
+                "---\nname: %s\ndescription: %s\n---\n\n# %s\n" % (
+                    name, description, name.title(),
+                )
+            )
+        for rel, content in (reference or {}).items():
+            path = os.path.join(skill_dir, "reference", rel)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write(content)
+        if extra is not None:
+            with open(
+                os.path.join(skill_dir, extra[0]), "w", encoding="utf-8"
+            ) as fh:
+                fh.write(extra[1])
+        return skill_dir
+
+    def read(self, path):
+        with open(path, encoding="utf-8") as fh:
+            return fh.read()
+
+    def run_copy(self, *extra):
+        return run_quiet(
+            skill_copy.main,
+            [self.source, self.destination] + list(extra),
+        )
+
+    def run_copy_err(self, *extra):
+        err = io.StringIO()
+        with redirect_stdout(io.StringIO()), redirect_stderr(err):
+            code = skill_copy.main(
+                [self.source, self.destination] + list(extra)
+            )
+        return code, err.getvalue()
+
+    # --- menyalin Skill, Skill lain tidak disentuh ---
+
+    def test_copies_skill_and_leaves_others_untouched(self):
+        source_dir = self.write_skill(
+            self.source, "baca-pdf",
+            reference={"kuirk.md": "kuirk pdf\n"},
+            extra=("catatan.txt", "bukan bagian Skill\n"),
+        )
+        self.write_skill(self.source, "lain")
+        stay_dir = self.write_skill(self.destination, "tetap")
+        source_before = self.read(os.path.join(source_dir, "SKILL.md"))
+        stay_before = self.read(os.path.join(stay_dir, "SKILL.md"))
+        source_listing = sorted(os.listdir(self.source))
+
+        code, out = self.run_copy("baca-pdf", "--yes")
+        self.assertEqual(code, 0)
+        self.assertIn("== Salin Skill baca-pdf", out)
+        self.assertIn("   dari: %s" % source_dir, out)
+        target = os.path.join(self.destination, "baca-pdf")
+        self.assertIn("   ke: %s" % target, out)
+
+        self.assertEqual(
+            self.read(os.path.join(target, "SKILL.md")), source_before
+        )
+        self.assertEqual(
+            self.read(os.path.join(target, "reference", "kuirk.md")),
+            "kuirk pdf\n",
+        )
+        self.assertEqual(
+            self.read(os.path.join(target, "catatan.txt")),
+            "bukan bagian Skill\n",
+        )
+        self.assertEqual(sorted(os.listdir(self.destination)), ["baca-pdf", "tetap"])
+        self.assertEqual(
+            self.read(os.path.join(stay_dir, "SKILL.md")), stay_before
+        )
+        self.assertEqual(sorted(os.listdir(self.source)), source_listing)
+        self.assertEqual(
+            self.read(os.path.join(source_dir, "SKILL.md")), source_before
+        )
+
+    # --- menolak menimpa tanpa --force ---
+
+    def test_refuses_existing_target_without_force(self):
+        source_dir = self.write_skill(
+            self.source, "lama", description="Versi dua."
+        )
+        target_dir = self.write_skill(
+            self.destination, "lama", description="Versi satu.",
+            reference={"lama.md": "isi lama\n"},
+        )
+        target_before = self.read(os.path.join(target_dir, "SKILL.md"))
+
+        code, err = self.run_copy_err("lama", "--yes")
+        self.assertEqual(code, 2)
+        self.assertIn("sudah ada di pustaka tujuan", err)
+        self.assertIn("--force", err)
+        self.assertEqual(
+            self.read(os.path.join(target_dir, "SKILL.md")), target_before
+        )
+        self.assertTrue(
+            os.path.isfile(os.path.join(target_dir, "reference", "lama.md"))
+        )
+
+        code, out = self.run_copy("lama", "--yes", "--force")
+        self.assertEqual(code, 0)
+        self.assertIn("   ke: %s" % target_dir, out)
+        self.assertIn(
+            "Versi dua.", self.read(os.path.join(target_dir, "SKILL.md"))
+        )
+        self.assertTrue(
+            os.path.isfile(os.path.join(source_dir, "SKILL.md"))
+        )
+
+    # --- meminta izin user ---
+
+    def test_requires_permission_without_yes(self):
+        self.write_skill(self.source, "lama")
+        original = sys.stdin
+        try:
+            sys.stdin = io.StringIO("n\n")
+            code, out = self.run_copy("lama")
+            self.assertEqual(code, 0)
+            self.assertIn("Salin Skill 'lama'", out)
+            self.assertIn("[y/N]", out)
+            self.assertIn("Dibatalkan: tidak ada yang disalin.", out)
+            self.assertNotIn(
+                "lama", os.listdir(self.destination)
+            )
+
+            sys.stdin = io.StringIO("ya\n")
+            code, out = self.run_copy("lama")
+            self.assertEqual(code, 0)
+            self.assertIn("== Salin Skill lama", out)
+            self.assertNotIn("Dibatalkan", out)
+        finally:
+            sys.stdin = original
+
+        self.assertIn("lama", os.listdir(self.destination))
+        self.assertTrue(
+            os.path.isfile(
+                os.path.join(self.destination, "lama", "SKILL.md")
+            )
+        )
+
+    # --- nama Skill tidak ada dan pustaka tidak sah ---
+
+    def test_unknown_skill_and_bad_libraries(self):
+        self.write_skill(self.source, "lain")
+        os.makedirs(os.path.join(self.source, "tanpa-skill-md"))
+
+        for name in ("tidak-ada", "a/b", "tanpa-skill-md"):
+            code, err = self.run_copy_err(name, "--yes")
+            self.assertEqual(code, 2, name)
+            self.assertIn("Skill tidak ditemukan di pustaka asal", err)
+
+        missing_source = os.path.join(self.root, "asal-tidak-ada")
+        err = io.StringIO()
+        with redirect_stdout(io.StringIO()), redirect_stderr(err):
+            code = skill_copy.main([missing_source, self.destination, "lain", "--yes"])
+        self.assertEqual(code, 2)
+        self.assertIn("pustaka asal bukan direktori", err.getvalue())
+
+        source_file = os.path.join(self.root, "asal.md")
+        with open(source_file, "w", encoding="utf-8") as fh:
+            fh.write("bukan direktori\n")
+        err = io.StringIO()
+        with redirect_stdout(io.StringIO()), redirect_stderr(err):
+            code = skill_copy.main([source_file, self.destination, "lain", "--yes"])
+        self.assertEqual(code, 2)
+        self.assertIn("pustaka asal bukan direktori", err.getvalue())
+
+        missing_destination = os.path.join(self.root, "tujuan-tidak-ada")
+        err = io.StringIO()
+        with redirect_stdout(io.StringIO()), redirect_stderr(err):
+            code = skill_copy.main([self.source, missing_destination, "lain", "--yes"])
+        self.assertEqual(code, 2)
+        self.assertIn("pustaka tujuan bukan direktori", err.getvalue())
+
+        destination_file = os.path.join(self.root, "tujuan.md")
+        with open(destination_file, "w", encoding="utf-8") as fh:
+            fh.write("bukan direktori\n")
+        err = io.StringIO()
+        with redirect_stdout(io.StringIO()), redirect_stderr(err):
+            code = skill_copy.main([self.source, destination_file, "lain", "--yes"])
+        self.assertEqual(code, 2)
+        self.assertIn("pustaka tujuan bukan direktori", err.getvalue())
+
+    # --- --force mengganti seluruh direktori tujuan ---
+
+    def test_force_replaces_whole_directory_and_keeps_other_skills(self):
+        source_dir = self.write_skill(
+            self.source, "lama", description="Baru.",
+            reference={"baru.md": "isi baru\n"},
+        )
+        target_dir = self.write_skill(
+            self.destination, "lama", description="Lama.",
+            extra=("hapus.txt", "isi lama\n"),
+        )
+        stay_dir = self.write_skill(self.destination, "tetap")
+        stay_before = self.read(os.path.join(stay_dir, "SKILL.md"))
+        source_before = self.read(os.path.join(source_dir, "SKILL.md"))
+
+        code, out = self.run_copy("lama", "--yes", "--force")
+        self.assertEqual(code, 0)
+        self.assertIn("== Salin Skill lama", out)
+        self.assertIn(
+            "Baru.", self.read(os.path.join(target_dir, "SKILL.md"))
+        )
+        self.assertTrue(
+            os.path.isfile(os.path.join(target_dir, "reference", "baru.md"))
+        )
+        self.assertFalse(
+            os.path.exists(os.path.join(target_dir, "hapus.txt"))
+        )
+        self.assertNotIn(
+            "lama.md", os.listdir(os.path.join(target_dir, "reference"))
+        )
+        self.assertEqual(
+            self.read(os.path.join(stay_dir, "SKILL.md")), stay_before
+        )
+        self.assertEqual(
+            self.read(os.path.join(source_dir, "SKILL.md")), source_before
+        )
 
 
 if __name__ == "__main__":
