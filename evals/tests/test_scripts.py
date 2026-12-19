@@ -84,6 +84,7 @@ ledger_lint = load_script("ledger_lint")
 ledger_import = load_script("ledger_import")
 ledger_repair = load_script("ledger_repair")
 ledger_merge = load_script("ledger_merge")
+ledger_backup = load_script("ledger_backup")
 
 
 def run_quiet(func, *args):
@@ -9992,6 +9993,169 @@ class LedgerMergeTests(unittest.TestCase):
         os.makedirs(os.path.dirname(self.out), exist_ok=True)
         os.makedirs(self.out + ".tmp")
         code, err = self.run_merge_err()
+        self.assertEqual(code, 1)
+        self.assertIn("ERROR gagal menulis", err)
+
+
+class LedgerBackupTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.path = os.path.join(self.tmp.name, "ledger.jsonl")
+        self.backup_dir = os.path.join(self.tmp.name, "cadangan", "dalam")
+
+    def write_entries(self, path, entries):
+        with open(path, "w", encoding="utf-8") as fh:
+            for entry in entries:
+                fh.write(json.dumps(entry) + "\n")
+
+    def read_entries(self, path):
+        with open(path, encoding="utf-8") as fh:
+            return [json.loads(line) for line in fh if line.strip()]
+
+    def entry(self, id_, gap="pakai SDK X", decision="skill",
+              target="pakai-sdk-x", date="2026-12-05", confidence="B",
+              note=""):
+        return {
+            "v": 1, "id": id_, "date": date, "gap": gap,
+            "decision": decision, "target": target, "confidence": confidence,
+            "sources": [], "note": note, "verified": date,
+        }
+
+    def run_backup(self, *extra):
+        return run_quiet(
+            ledger_backup.main,
+            ["--file", self.path, "--out-dir", self.backup_dir] + list(extra),
+        )
+
+    def run_backup_err(self, *extra):
+        err = io.StringIO()
+        with redirect_stdout(io.StringIO()), redirect_stderr(err):
+            code = ledger_backup.main(
+                ["--file", self.path, "--out-dir", self.backup_dir]
+                + list(extra)
+            )
+        return code, err.getvalue()
+
+    # --- menyalin ledger ke berkas cadangan bertanggal ---
+
+    def test_backup_copies_ledger_into_dated_file(self):
+        self.write_entries(self.path, [self.entry(1), self.entry(2)])
+        with open(self.path, encoding="utf-8") as fh:
+            before = fh.read()
+        code, out = self.run_backup()
+        self.assertEqual(code, 0)
+        self.assertIn("== Cadangkan ledger %s (2 catatan)" % self.path, out)
+        self.assertTrue(os.path.isdir(self.backup_dir))
+        names = os.listdir(self.backup_dir)
+        self.assertEqual(len(names), 1)
+        self.assertRegex(names[0], r"^ledger-\d{8}-\d{6}\.jsonl$")
+        copied = os.path.join(self.backup_dir, names[0])
+        self.assertIn("   cadangan: %s" % copied, out)
+        with open(copied, encoding="utf-8") as fh:
+            self.assertEqual(fh.read(), before)
+        with open(self.path, encoding="utf-8") as fh:
+            self.assertEqual(fh.read(), before)
+        self.assertEqual(
+            [item["id"] for item in self.read_entries(copied)], [1, 2]
+        )
+
+    def test_backup_keeps_raw_bytes_and_counts_valid_entries(self):
+        with open(self.path, "w", encoding="utf-8") as fh:
+            fh.write(json.dumps(self.entry(1)) + "\n")
+            fh.write("bukan json\n")
+            fh.write(
+                json.dumps(self.entry(2, gap="pakai SDK Y",
+                                      target="pakai-sdk-y")) + "\n"
+            )
+        with open(self.path, encoding="utf-8") as fh:
+            before = fh.read()
+        code, out = self.run_backup()
+        self.assertEqual(code, 0)
+        self.assertIn("(2 catatan)", out)
+        names = os.listdir(self.backup_dir)
+        self.assertEqual(len(names), 1)
+        with open(os.path.join(self.backup_dir, names[0]),
+                  encoding="utf-8") as fh:
+            self.assertEqual(fh.read(), before)
+
+    # --- --list menampilkan cadangan urut waktu ---
+
+    def test_list_shows_backups_sorted_by_time_with_counts(self):
+        os.makedirs(self.backup_dir)
+        older = os.path.join(self.backup_dir, "ledger-20261218-090000.jsonl")
+        newer = os.path.join(self.backup_dir, "ledger-20261219-101500.jsonl")
+        self.write_entries(older, [self.entry(1)])
+        self.write_entries(newer, [self.entry(1), self.entry(2), self.entry(3)])
+        with open(os.path.join(self.backup_dir, "catatan.txt"), "w",
+                  encoding="utf-8") as fh:
+            fh.write("bukan cadangan\n")
+        os.makedirs(os.path.join(self.backup_dir, "ledger-20261220-111111.jsonl"))
+
+        code, out = self.run_backup("--list")
+        self.assertEqual(code, 0)
+        self.assertIn(
+            "== Daftar cadangan %s (2 berkas)" % self.backup_dir, out
+        )
+        self.assertIn(
+            "   2026-12-18 09:00:00  ledger-20261218-090000.jsonl  1 catatan",
+            out,
+        )
+        self.assertIn(
+            "   2026-12-19 10:15:00  ledger-20261219-101500.jsonl  3 catatan",
+            out,
+        )
+        self.assertLess(
+            out.index("2026-12-18 09:00:00"),
+            out.index("2026-12-19 10:15:00"),
+        )
+        self.assertNotIn("catatan.txt", out)
+        self.assertNotIn("20261220", out)
+        self.assertIn("   berkas: 2 | catatan: 4", out)
+
+    def test_list_with_empty_dir(self):
+        os.makedirs(self.backup_dir)
+        code, out = self.run_backup("--list")
+        self.assertEqual(code, 0)
+        self.assertIn(
+            "== Daftar cadangan %s (0 berkas)" % self.backup_dir, out
+        )
+        self.assertIn("   tidak ada berkas cadangan di sini", out)
+        self.assertNotIn("== Ringkasan", out)
+
+    def test_list_missing_or_not_directory_fails(self):
+        code, err = self.run_backup_err("--list")
+        self.assertEqual(code, 2)
+        self.assertIn("ERROR direktori cadangan tidak ada", err)
+        self.assertIn(self.backup_dir, err)
+
+        os.makedirs(os.path.dirname(self.backup_dir), exist_ok=True)
+        with open(self.backup_dir, "w", encoding="utf-8") as fh:
+            fh.write("x")
+        code, err = self.run_backup_err("--list")
+        self.assertEqual(code, 2)
+        self.assertIn("ERROR bukan direktori", err)
+
+    # --- masukan tidak sah dan gagal menulis ---
+
+    def test_missing_ledger_fails(self):
+        missing = os.path.join(self.tmp.name, "tidak-ada.jsonl")
+        err = io.StringIO()
+        with redirect_stdout(io.StringIO()), redirect_stderr(err):
+            code = ledger_backup.main(
+                ["--file", missing, "--out-dir", self.backup_dir]
+            )
+        self.assertEqual(code, 2)
+        self.assertIn("ERROR ledger tidak ditemukan", err.getvalue())
+        self.assertIn(missing, err.getvalue())
+        self.assertFalse(os.path.exists(self.backup_dir))
+
+    def test_write_failure_returns_1(self):
+        self.write_entries(self.path, [self.entry(1)])
+        os.makedirs(os.path.dirname(self.backup_dir), exist_ok=True)
+        with open(self.backup_dir, "w", encoding="utf-8") as fh:
+            fh.write("bukan direktori\n")
+        code, err = self.run_backup_err()
         self.assertEqual(code, 1)
         self.assertIn("ERROR gagal menulis", err)
 
