@@ -78,6 +78,7 @@ ledger_window = load_script("ledger_window")
 ledger_dedupe = load_script("ledger_dedupe")
 ledger_search = load_script("ledger_search")
 ledger_edit = load_script("ledger_edit")
+ledger_delete = load_script("ledger_delete")
 
 
 def run_quiet(func, *args):
@@ -9024,6 +9025,113 @@ class LedgerEditTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("ERROR gagal menulis", err)
         self.assertEqual(self.read_entries()[0]["gap"], "pakai SDK X")
+
+
+class LedgerDeleteTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.path = os.path.join(self.tmp.name, "ledger.jsonl")
+
+    def write_entries(self, entries):
+        with open(self.path, "w", encoding="utf-8") as fh:
+            for entry in entries:
+                fh.write(json.dumps(entry) + "\n")
+
+    def read_entries(self):
+        with open(self.path, encoding="utf-8") as fh:
+            return [json.loads(line) for line in fh if line.strip()]
+
+    def entry(self, id_, gap="pakai SDK X", decision="skill",
+              target="pakai-sdk-x", date="2026-12-05", confidence="B",
+              note=""):
+        return {
+            "v": 1, "id": id_, "date": date, "gap": gap,
+            "decision": decision, "target": target, "confidence": confidence,
+            "sources": [], "note": note, "verified": date,
+        }
+
+    def run_delete(self, *extra):
+        return run_quiet(ledger_delete.main, list(extra) + ["--file", self.path])
+
+    def run_delete_err(self, *extra):
+        err = io.StringIO()
+        with redirect_stdout(io.StringIO()), redirect_stderr(err):
+            code = ledger_delete.main(list(extra) + ["--file", self.path])
+        return code, err.getvalue()
+
+    # --- menghapus baris itu saja ---
+
+    def test_deletes_only_that_entry_and_keeps_order(self):
+        self.write_entries([
+            self.entry(1),
+            self.entry(2, gap="membaca PDF", target="baca-pdf",
+                       date="2026-12-10"),
+            self.entry(3, gap="versi Python proyek", decision="memory",
+                       target="env:python", confidence="C"),
+        ])
+        before = self.read_entries()
+        code, out = self.run_delete("2")
+        self.assertEqual(code, 0)
+        self.assertIn("== Hapus catatan [2] di %s" % self.path, out)
+        self.assertIn("   [2] 2026-12-10  gap=membaca PDF", out)
+        self.assertIn("   catatan: 3 | tersisa: 2", out)
+        self.assertIn("   ditulis: %s" % self.path, out)
+
+        after = self.read_entries()
+        self.assertEqual([item["id"] for item in after], [1, 3])
+        self.assertEqual(after, [before[0], before[2]])
+
+    def test_deletes_first_and_last_entry(self):
+        self.write_entries([self.entry(1), self.entry(2), self.entry(3)])
+        code, out = self.run_delete("1")
+        self.assertEqual(code, 0)
+        self.assertEqual([item["id"] for item in self.read_entries()], [2, 3])
+
+        code, out = self.run_delete("3")
+        self.assertEqual(code, 0)
+        self.assertEqual([item["id"] for item in self.read_entries()], [2])
+
+    # --- rencana dan masukan tidak sah ---
+
+    def test_check_reports_plan_without_writing(self):
+        self.write_entries([self.entry(1), self.entry(2)])
+        with open(self.path, encoding="utf-8") as fh:
+            before = fh.read()
+        code, out = self.run_delete("2", "--check")
+        self.assertEqual(code, 0)
+        self.assertIn("== Hapus catatan [2] di %s" % self.path, out)
+        self.assertIn("   catatan: 2 | tersisa: 1", out)
+        self.assertIn("   akan ditulis: %s" % self.path, out)
+        self.assertIn("   --check: tidak ada berkas yang ditulis", out)
+        self.assertNotIn("   ditulis:", out.replace("   akan ditulis:", ""))
+        with open(self.path, encoding="utf-8") as fh:
+            self.assertEqual(fh.read(), before)
+
+    def test_unknown_id_fails(self):
+        self.write_entries([self.entry(1)])
+        code, err = self.run_delete_err("99")
+        self.assertEqual(code, 2)
+        self.assertIn("ERROR id 99 tidak ditemukan", err)
+        self.assertIn(self.path, err)
+        self.assertEqual([item["id"] for item in self.read_entries()], [1])
+
+    def test_missing_ledger_fails(self):
+        missing = os.path.join(self.tmp.name, "tidak-ada.jsonl")
+        err = io.StringIO()
+        with redirect_stdout(io.StringIO()), redirect_stderr(err):
+            code = ledger_delete.main(["1", "--file", missing])
+        self.assertEqual(code, 2)
+        self.assertIn("ERROR ledger tidak ditemukan", err.getvalue())
+        self.assertIn(missing, err.getvalue())
+
+    def test_write_failure_returns_1(self):
+        self.write_entries([self.entry(1), self.entry(2)])
+        os.makedirs(self.path + ".tmp")
+        code, err = self.run_delete_err("2")
+        self.assertEqual(code, 1)
+        self.assertIn("ERROR gagal menulis", err)
+        self.assertEqual([item["id"] for item in self.read_entries()], [1, 2])
 
 
 if __name__ == "__main__":
