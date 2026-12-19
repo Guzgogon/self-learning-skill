@@ -76,6 +76,7 @@ progress_target = load_script("progress_target")
 ledger_orphans = load_script("ledger_orphans")
 ledger_window = load_script("ledger_window")
 ledger_dedupe = load_script("ledger_dedupe")
+ledger_search = load_script("ledger_search")
 
 
 def run_quiet(func, *args):
@@ -8728,6 +8729,157 @@ class LedgerDedupeTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("ERROR gagal menulis", err)
         self.assertEqual([item["id"] for item in self.read_entries()], [1, 2])
+
+
+class LedgerSearchTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.path = os.path.join(self.tmp.name, "ledger.jsonl")
+
+    def write_entries(self, entries):
+        with open(self.path, "w", encoding="utf-8") as fh:
+            for entry in entries:
+                fh.write(json.dumps(entry) + "\n")
+
+    def entry(self, id_, gap="pakai SDK X", decision="skill",
+              target="pakai-sdk-x", date="2026-12-05", confidence="B",
+              note=""):
+        item = {
+            "v": 1, "id": id_, "date": date, "gap": gap,
+            "decision": decision, "target": target, "confidence": confidence,
+            "sources": [], "note": note, "verified": date,
+        }
+        return item
+
+    def run_search(self, pattern, *extra):
+        return run_quiet(
+            ledger_search.main, [pattern, "--file", self.path] + list(extra)
+        )
+
+    def run_search_err(self, pattern):
+        err = io.StringIO()
+        with redirect_stdout(io.StringIO()), redirect_stderr(err):
+            code = ledger_search.main([pattern, "--file", self.path])
+        return code, err.getvalue()
+
+    # --- mencari di gap, note, dan target ---
+
+    def test_matches_in_gap_note_and_target_sorted(self):
+        self.write_entries([
+            self.entry(1, gap="membaca PDF hasil scan", target="baca-pdf",
+                       date="2026-12-10", note="catatan PDF"),
+            self.entry(2, gap="menulis CSV", target="tulis-csv",
+                       date="2026-11-05", note=""),
+            self.entry(3, gap="versi Python proyek", decision="memory",
+                       target="env:python", date="2026-12-02", confidence="C",
+                       note="cek ulang python"),
+            self.entry(4, gap="endpoint berubah", decision="patch",
+                       target="pakai-sdk-x", date="2026-12-01", confidence="A"),
+        ])
+        code, out = self.run_search("pdf")
+        self.assertEqual(code, 0)
+        self.assertIn("== Cari catatan ledger %s (pdf) (1 cocok)" % self.path, out)
+        self.assertIn("[1] 2026-12-10  gap=membaca PDF hasil scan", out)
+        self.assertNotIn("[2]", out)
+        self.assertNotIn("[3]", out)
+        self.assertNotIn("[4]", out)
+        self.assertIn("   catatan: 4 | cocok: 1", out)
+
+        code, out = self.run_search("python")
+        self.assertEqual(code, 0)
+        self.assertIn("(python) (1 cocok)", out)
+        self.assertIn("[3] 2026-12-02", out)
+        self.assertNotIn("[1]", out)
+
+        code, out = self.run_search("pakai-sdk")
+        self.assertEqual(code, 0)
+        self.assertIn("(pakai-sdk) (1 cocok)", out)
+        self.assertIn("[4] 2026-12-01", out)
+
+    def test_pattern_is_regex_and_case_sensitive(self):
+        self.write_entries([
+            self.entry(1, gap="membaca PDF", target="baca-pdf"),
+            self.entry(2, gap="membaca CSV", target="baca-csv",
+                       date="2026-12-06"),
+        ])
+        code, out = self.run_search("PDF|CSV")
+        self.assertEqual(code, 0)
+        self.assertIn("(2 cocok)", out)
+        self.assertLess(out.index("2026-12-05"), out.index("2026-12-06"))
+
+        code, out = self.run_search("baca-(pdf|csv)")
+        self.assertEqual(code, 0)
+        self.assertIn("(2 cocok)", out)
+
+        code, out = self.run_search("pdf")
+        self.assertEqual(code, 0)
+        self.assertIn("(1 cocok)", out)
+        self.assertNotIn("membaca CSV", out)
+
+    def test_entries_without_date_are_listed_last(self):
+        self.write_entries([
+            self.entry(1, gap="tanpa tanggal", date=""),
+            self.entry(2, gap="bertanggal", date="2026-12-05"),
+        ])
+        code, out = self.run_search("tanggal")
+        self.assertEqual(code, 0)
+        self.assertIn("(2 cocok)", out)
+        self.assertLess(out.index("bertanggal"), out.index("tanpa tanggal"))
+
+    def test_no_matches_returns_0(self):
+        self.write_entries([self.entry(1)])
+        code, out = self.run_search("tidak-ada-kata-ini")
+        self.assertEqual(code, 0)
+        self.assertIn("(0 cocok)", out)
+        self.assertIn("   tidak ada catatan yang cocok", out)
+        self.assertIn("   catatan: 1 | cocok: 0", out)
+
+    # --- masukan tidak sah dan ketahanan ---
+
+    def test_invalid_or_empty_pattern_fails(self):
+        self.write_entries([self.entry(1)])
+        code, err = self.run_search_err("(")
+        self.assertEqual(code, 2)
+        self.assertIn("ERROR pola tidak sah", err)
+        self.assertIn("(", err)
+
+        code, err = self.run_search_err("")
+        self.assertEqual(code, 2)
+        self.assertIn("ERROR pola tidak boleh kosong", err)
+
+    def test_missing_and_empty_ledger(self):
+        missing = os.path.join(self.tmp.name, "tidak-ada.jsonl")
+        err = io.StringIO()
+        with redirect_stdout(io.StringIO()), redirect_stderr(err):
+            code = ledger_search.main(["pakai", "--file", missing])
+        self.assertEqual(code, 2)
+        self.assertIn("ERROR ledger tidak ditemukan", err.getvalue())
+        self.assertIn(missing, err.getvalue())
+
+        with open(self.path, "w", encoding="utf-8"):
+            pass
+        code, out = self.run_search("pakai")
+        self.assertEqual(code, 0)
+        self.assertIn("Belum ada catatan", out)
+
+    def test_corrupt_line_is_skipped(self):
+        with open(self.path, "w", encoding="utf-8") as fh:
+            fh.write(json.dumps(self.entry(1, gap="bisa dicari")) + "\n")
+            fh.write("bukan json\n")
+        code, out = self.run_search("dicari")
+        self.assertEqual(code, 0)
+        self.assertIn("(1 cocok)", out)
+        self.assertIn("   catatan: 1 | cocok: 1", out)
+
+    def test_script_only_reads_ledger(self):
+        self.write_entries([self.entry(1)])
+        with open(self.path, encoding="utf-8") as fh:
+            before = fh.read()
+        code, _ = self.run_search("pakai")
+        self.assertEqual(code, 0)
+        with open(self.path, encoding="utf-8") as fh:
+            self.assertEqual(fh.read(), before)
 
 
 if __name__ == "__main__":
