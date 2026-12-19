@@ -81,6 +81,7 @@ ledger_edit = load_script("ledger_edit")
 ledger_delete = load_script("ledger_delete")
 ledger_export = load_script("ledger_export")
 ledger_lint = load_script("ledger_lint")
+ledger_import = load_script("ledger_import")
 
 
 def run_quiet(func, *args):
@@ -9536,6 +9537,225 @@ class LedgerLintTests(unittest.TestCase):
         self.assertEqual(code, 0)
         with open(self.path, encoding="utf-8") as fh:
             self.assertEqual(fh.read(), before)
+
+
+class LedgerImportTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.path = os.path.join(self.tmp.name, "ledger.jsonl")
+        self.page = os.path.join(self.tmp.name, "ekspor.md")
+
+    def write_entries(self, entries):
+        with open(self.path, "w", encoding="utf-8") as fh:
+            for entry in entries:
+                fh.write(json.dumps(entry) + "\n")
+
+    def read_entries(self):
+        with open(self.path, encoding="utf-8") as fh:
+            return [json.loads(line) for line in fh if line.strip()]
+
+    def entry(self, id_, gap="pakai SDK X", decision="skill",
+              target="pakai-sdk-x", date="2026-12-05", confidence="B",
+              note=""):
+        return {
+            "v": 1, "id": id_, "date": date, "gap": gap,
+            "decision": decision, "target": target, "confidence": confidence,
+            "sources": [], "note": note, "verified": date,
+        }
+
+    def write_page(self, rows):
+        lines = [
+            "# Ekspor Ledger",
+            "",
+            "Ledger: lama.jsonl (%d catatan)" % len(rows),
+            "",
+            "| id | tanggal | keputusan | target | keyakinan | celah | catatan |",
+            "|---|---|---|---|---|---|---|",
+        ]
+        lines += rows
+        with open(self.page, "w", encoding="utf-8") as fh:
+            fh.write("\n".join(lines) + "\n")
+
+    def run_import(self, *extra):
+        return run_quiet(
+            ledger_import.main, [self.page, "--file", self.path] + list(extra)
+        )
+
+    def run_import_err(self, *extra):
+        err = io.StringIO()
+        with redirect_stdout(io.StringIO()), redirect_stderr(err):
+            code = ledger_import.main(
+                [self.page, "--file", self.path] + list(extra)
+            )
+        return code, err.getvalue()
+
+    # --- menambahkan baris baru dengan id berikutnya ---
+
+    def test_imports_rows_with_next_ids_and_skips_existing(self):
+        self.write_entries([self.entry(1)])
+        self.write_page([
+            "| 1 | 2026-12-05 | skill | pakai-sdk-x | B | pakai SDK X | - |",
+            "| 2 | 2026-12-10 | patch | baca-pdf | A | endpoint \\| cepat | cek ulang |",
+            "| 3 | 2026-12-11 | none | - | U | sesuatu | - |",
+        ])
+        code, out = self.run_import()
+        self.assertEqual(code, 0)
+        self.assertIn(
+            "== Impor ledger %s dari %s (3 baris)" % (self.path, self.page), out
+        )
+        self.assertIn(
+            "   tambah: [2] 2026-12-10  gap=endpoint | cepat  decision=patch  "
+            "target=baca-pdf  confidence=A", out
+        )
+        self.assertIn("   lewati: [1] sudah ada di ledger", out)
+        self.assertIn("   baris: 3 | ditambahkan: 2 | dilewati: 1", out)
+        self.assertIn("   ditulis: %s" % self.path, out)
+
+        entries = self.read_entries()
+        self.assertEqual([item["id"] for item in entries], [1, 2, 3])
+        gap_escaped = entries[1]
+        self.assertEqual(gap_escaped["gap"], "endpoint | cepat")
+        self.assertEqual(gap_escaped["date"], "2026-12-10")
+        self.assertEqual(gap_escaped["verified"], "2026-12-10")
+        self.assertEqual(gap_escaped["decision"], "patch")
+        self.assertEqual(gap_escaped["target"], "baca-pdf")
+        self.assertEqual(gap_escaped["confidence"], "A")
+        self.assertEqual(gap_escaped["note"], "cek ulang")
+        self.assertEqual(gap_escaped["sources"], [])
+        self.assertEqual(gap_escaped["v"], 1)
+        empty_cells = entries[2]
+        self.assertEqual(empty_cells["target"], "")
+        self.assertEqual(empty_cells["note"], "")
+        self.assertEqual(empty_cells["decision"], "none")
+        self.assertEqual(empty_cells["confidence"], "U")
+
+    def test_round_trip_with_export(self):
+        self.write_entries([
+            self.entry(1, gap="pakai SDK | X", note="cek ulang"),
+            self.entry(2, decision="none", target="", confidence="U",
+                       date="2026-12-09"),
+        ])
+        source = os.path.join(self.tmp.name, "asal.jsonl")
+        export_page = os.path.join(self.tmp.name, "halaman.md")
+        with open(source, "w", encoding="utf-8") as fh:
+            with open(self.path, encoding="utf-8") as src:
+                fh.write(src.read())
+        code, _ = run_quiet(
+            ledger_export.main, ["--file", source, "--out", export_page]
+        )
+        self.assertEqual(code, 0)
+
+        target = os.path.join(self.tmp.name, "tujuan.jsonl")
+        with open(target, "w", encoding="utf-8"):
+            pass
+        code, _ = run_quiet(
+            ledger_import.main, [export_page, "--file", target]
+        )
+        self.assertEqual(code, 0)
+        with open(source, encoding="utf-8") as fh:
+            before = [json.loads(line) for line in fh if line.strip()]
+        with open(target, encoding="utf-8") as fh:
+            after = [json.loads(line) for line in fh if line.strip()]
+        self.assertEqual(after, before)
+
+    # --- --check dan ketahanan ---
+
+    def test_check_reports_plan_without_writing(self):
+        self.write_entries([self.entry(1)])
+        self.write_page([
+            "| 5 | 2026-12-10 | patch | baca-pdf | A | membaca PDF | - |",
+        ])
+        with open(self.path, encoding="utf-8") as fh:
+            before = fh.read()
+        code, out = self.run_import("--check")
+        self.assertEqual(code, 0)
+        self.assertIn("   baris: 1 | ditambahkan: 1 | dilewati: 0", out)
+        self.assertIn("   akan ditulis: %s" % self.path, out)
+        self.assertIn("   --check: tidak ada berkas yang ditulis", out)
+        with open(self.path, encoding="utf-8") as fh:
+            self.assertEqual(fh.read(), before)
+
+    def test_nothing_to_add_leaves_ledger_untouched(self):
+        self.write_entries([self.entry(1), self.entry(2)])
+        self.write_page([
+            "| 1 | 2026-12-05 | skill | pakai-sdk-x | B | pakai SDK X | - |",
+            "| 2 | 2026-12-05 | skill | pakai-sdk-x | B | pakai SDK X | - |",
+        ])
+        os.utime(self.path, (1000000000, 1000000000))
+        code, out = self.run_import()
+        self.assertEqual(code, 0)
+        self.assertIn("   baris: 2 | ditambahkan: 0 | dilewati: 2", out)
+        self.assertIn("   tidak ada yang ditambahkan; berkas tidak disentuh", out)
+        self.assertEqual(os.stat(self.path).st_mtime, 1000000000)
+
+    # --- tabel tidak sah dan masukan tidak sah ---
+
+    def test_invalid_table_and_short_rows(self):
+        self.write_entries([self.entry(1)])
+
+        with open(self.page, "w", encoding="utf-8") as fh:
+            fh.write("# Bukan tabel\n\n| id | tanggal |\n|---|---|\n| 1 | x |\n")
+        code, err = self.run_import_err()
+        self.assertEqual(code, 2)
+        self.assertIn("ERROR tabel tidak sah", err)
+        self.assertIn(self.page, err)
+
+        with open(self.page, "w", encoding="utf-8") as fh:
+            fh.write(
+                "| id | tanggal | keputusan | target | keyakinan | celah | catatan |\n"
+                "| 1 | 2026-12-05 |\n"
+            )
+        code, err = self.run_import_err()
+        self.assertEqual(code, 2)
+        self.assertIn("ERROR tabel tidak sah", err)
+
+        self.write_page([
+            "| 2 | 2026-12-10 | skill |",
+            "| 3 | 2026-12-11 | none | - | U | sesuatu | - |",
+        ])
+        code, err = self.run_import_err()
+        self.assertEqual(code, 2)
+        self.assertIn("ERROR baris", err)
+        self.assertIn("kolomnya kurang", err)
+        self.assertEqual([item["id"] for item in self.read_entries()], [1])
+
+    def test_missing_files_fail(self):
+        missing_page = os.path.join(self.tmp.name, "tidak-ada.md")
+        err = io.StringIO()
+        with redirect_stdout(io.StringIO()), redirect_stderr(err):
+            code = ledger_import.main([missing_page, "--file", self.path])
+        self.assertEqual(code, 2)
+        self.assertIn("ERROR ledger tidak ditemukan", err.getvalue())
+
+        self.write_entries([self.entry(1)])
+        err = io.StringIO()
+        with redirect_stdout(io.StringIO()), redirect_stderr(err):
+            code = ledger_import.main([missing_page, "--file", self.path])
+        self.assertEqual(code, 2)
+        self.assertIn("ERROR berkas tidak ditemukan", err.getvalue())
+        self.assertIn(missing_page, err.getvalue())
+
+        missing_ledger = os.path.join(self.tmp.name, "tidak-ada.jsonl")
+        self.write_page([
+            "| 2 | 2026-12-10 | patch | baca-pdf | A | membaca PDF | - |",
+        ])
+        err = io.StringIO()
+        with redirect_stdout(io.StringIO()), redirect_stderr(err):
+            code = ledger_import.main([self.page, "--file", missing_ledger])
+        self.assertEqual(code, 2)
+        self.assertIn("ERROR ledger tidak ditemukan", err.getvalue())
+
+    def test_write_failure_returns_1(self):
+        self.write_entries([self.entry(1)])
+        self.write_page([
+            "| 9 | 2026-12-10 | patch | baca-pdf | A | membaca PDF | - |",
+        ])
+        os.makedirs(self.path + ".tmp")
+        code, err = self.run_import_err()
+        self.assertEqual(code, 1)
+        self.assertIn("ERROR gagal menulis", err)
+        self.assertEqual([item["id"] for item in self.read_entries()], [1])
 
 
 if __name__ == "__main__":

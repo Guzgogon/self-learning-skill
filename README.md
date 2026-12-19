@@ -107,10 +107,11 @@ self-learning/
 │   ├── ledger_edit.py          # sunting satu catatan ledger berdasarkan id
 │   ├── ledger_delete.py        # hapus satu catatan ledger berdasarkan id
 │   ├── ledger_export.py        # ekspor seluruh catatan ledger ke halaman Markdown bertabel
-│   └── ledger_lint.py          # periksa keutuhan catatan ledger
+│   ├── ledger_lint.py          # periksa keutuhan catatan ledger
+│   └── ledger_import.py        # impor catatan dari halaman Markdown bertabel
 └── evals/
     ├── evals.json              # evaluasi untuk Skill ini sendiri
-    └── tests/test_scripts.py   # unit test untuk lima puluh satu skrip
+    └── tests/test_scripts.py   # unit test untuk lima puluh dua skrip
 
 .github/workflows/test.yml      # jalankan validator + unit test di CI
 
@@ -203,6 +204,7 @@ Kalau agent Anda bukan Claude Code tapi memakai format Agent Skills (API `contai
 | Hapus satu catatan ledger berdasarkan id | `python scripts/ledger_delete.py 3` |
 | Ekspor ledger ke halaman Markdown bertabel | `python scripts/ledger_export.py --out laporan/ledger.md` |
 | Periksa keutuhan catatan ledger | `python scripts/ledger_lint.py` |
+| Impor ledger dari halaman Markdown bertabel | `python scripts/ledger_import.py laporan/ledger.md` |
 | Audit sumber Skill yang kedaluwarsa | `python scripts/source_audit.py ~/.claude/skills` |
 | Gabungkan dua Skill yang tumpang tindih | `python scripts/skill_merge.py <skill-a> <skill-b> --name <nama-baru>` |
 | Uji pemilihan Skill dari deskripsi | `python scripts/selection_eval.py ~/.claude/skills` |
