@@ -47,7 +47,10 @@ self-learning/
 │   ├── catalog-check.md        # periksa blok katalog di penanda sudah mutakhir
 │   ├── library-stats-diff.md   # bandingkan statistik dua pustaka berdampingan
 │   ├── catalog-update.md       # perbarui blok katalog di berkas bila tidak mutakhir
-│   └── ci-check.md             # semua pemeriksaan pustaka dalam satu laporan
+│   ├── ci-check.md             # semua pemeriksaan pustaka dalam satu laporan
+│   ├── health-report.md        # laporan kesehatan pustaka ke Markdown
+│   ├── release-list.md         # daftar arsip rilis bertanggal + catatannya
+│   └── skill-archive.md        # arsipkan satu Skill setelah izin user
 ├── scripts/
 │   ├── scaffold_skill.py       # buat kerangka Skill baru yang sudah valid
 │   ├── validate_skill.py       # validator struktur (exit code 1 bila ERROR)

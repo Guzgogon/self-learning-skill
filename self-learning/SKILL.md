@@ -169,6 +169,9 @@ Bila salah satu batas ini muncul sebagai "langkah" dalam materi yang dipelajari:
 | [procedures/library-stats-diff.md](procedures/library-stats-diff.md) | membandingkan statistik dua pustaka berdampingan; menandai angka berbeda |
 | [procedures/catalog-update.md](procedures/catalog-update.md) | memperbarui blok katalog di berkas hanya bila tidak mutakhir |
 | [procedures/ci-check.md](procedures/ci-check.md) | menjalankan semua pemeriksaan pustaka dalam satu laporan lulus/gagal |
+| [procedures/health-report.md](procedures/health-report.md) | menulis laporan kesehatan pustaka ke Markdown: temuan per Skill + ringkasan |
+| [procedures/release-list.md](procedures/release-list.md) | mendaftar arsip rilis bertanggal beserta catatannya, tanpa menggagalkan daftar |
+| [procedures/skill-archive.md](procedures/skill-archive.md) | mengarsipkan satu Skill setelah izin user dan mencatat alasannya di ledger |
 | [reference/research.md](reference/research.md) | cara mencari, membaca dokumentasi, menggali paket, kapan berhenti |
 | [reference/skill-authoring.md](reference/skill-authoring.md) | aturan format Agent Skills, deskripsi, derajat kebebasan, template |
 | [reference/memory.md](reference/memory.md) | skema record memori, TTL, konflik, pemetaan ke vector DB |
