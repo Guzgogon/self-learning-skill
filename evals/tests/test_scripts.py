@@ -69,6 +69,7 @@ skill_restore = load_script("skill_restore")
 archive_list = load_script("archive_list")
 help_all = load_script("help_all")
 skill_replace = load_script("skill_replace")
+release_publish = load_script("release_publish")
 
 
 def run_quiet(func, *args):
@@ -7186,6 +7187,179 @@ class SkillReplaceTests(unittest.TestCase):
         err = io.StringIO()
         with redirect_stdout(io.StringIO()), redirect_stderr(err):
             code = skill_replace.main([not_dir, "--from", "a", "--to", "b"])
+        self.assertEqual(code, 2)
+        self.assertIn("bukan direktori", err.getvalue())
+
+
+class ReleasePublishTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = self.tmp.name
+        self.library = os.path.join(self.root, "pustaka")
+        os.makedirs(self.library)
+        self.releases = os.path.join(self.root, "rilis")
+        self.target = os.path.join(self.root, "README.md")
+        self.today = date.today().isoformat()
+
+    def write_skill(self, name, description="Mengekstrak teks dari PDF."):
+        skill_dir = os.path.join(self.library, name)
+        os.makedirs(skill_dir, exist_ok=True)
+        with open(os.path.join(skill_dir, "SKILL.md"), "w", encoding="utf-8") as fh:
+            fh.write(
+                "---\nname: %s\ndescription: %s\n---\n\n# %s\n" % (
+                    name, description, name.title(),
+                )
+            )
+        return skill_dir
+
+    def write_target(self, markers=True):
+        content = ["# Proyek", "", "Teks atas."]
+        if markers:
+            content += [catalog_insert.START_MARKER, catalog_insert.END_MARKER]
+        content.append("## Bagian lain")
+        with open(self.target, "w", encoding="utf-8") as fh:
+            fh.write("\n".join(content) + "\n")
+
+    def read(self, path):
+        with open(path, encoding="utf-8") as fh:
+            return fh.read()
+
+    def archive(self):
+        return os.path.join(self.releases, "release-%s.zip" % self.today)
+
+    def notes(self):
+        return os.path.join(self.releases, "release-%s.md" % self.today)
+
+    def run_publish(self, *extra):
+        return run_quiet(
+            release_publish.main,
+            [self.library, "--out-dir", self.releases] + list(extra),
+        )
+
+    def run_publish_err(self, *extra):
+        err = io.StringIO()
+        with redirect_stdout(io.StringIO()), redirect_stderr(err):
+            code = release_publish.main(
+                [self.library, "--out-dir", self.releases] + list(extra)
+            )
+        return code, err.getvalue()
+
+    # --- potong rilis lalu perbarui katalog ---
+
+    def test_cuts_release_and_updates_catalog(self):
+        skill_dir = self.write_skill("baca-pdf")
+        skill_before = self.read(os.path.join(skill_dir, "SKILL.md"))
+        self.write_target()
+
+        code, out = self.run_publish("--file", self.target)
+        self.assertEqual(code, 0)
+        self.assertIn(
+            "== Potong rilis %s (%s)" % (self.library, self.today), out
+        )
+        self.assertIn("   lulus: potong rilis", out)
+        self.assertIn("   lulus: perbarui katalog %s" % self.target, out)
+        self.assertIn("   langkah: 2 | lulus: 2 | gagal: 0", out)
+
+        self.assertTrue(os.path.isfile(self.archive()))
+        self.assertTrue(os.path.isfile(self.notes()))
+        self.assertIn("# Katalog Skill", self.read(self.target))
+        self.assertIn("| baca-pdf |", self.read(self.target))
+        self.assertTrue(
+            self.read(self.target).startswith("# Proyek\n\nTeks atas.\n")
+        )
+        self.assertEqual(
+            self.read(os.path.join(skill_dir, "SKILL.md")), skill_before
+        )
+
+    # --- tanpa --file hanya memotong rilis ---
+
+    def test_without_file_only_cuts_release(self):
+        self.write_skill("baca-pdf")
+        self.write_target()
+
+        code, out = self.run_publish()
+        self.assertEqual(code, 0)
+        self.assertIn("   lulus: potong rilis", out)
+        self.assertNotIn("katalog", out)
+        self.assertIn("   langkah: 1 | lulus: 1 | gagal: 0", out)
+        self.assertTrue(os.path.isfile(self.archive()))
+        self.assertNotIn("# Katalog Skill", self.read(self.target))
+
+    # --- menolak arsip rilis yang sudah ada tanpa --force ---
+
+    def test_refuses_existing_archive_without_force(self):
+        self.write_skill("baca-pdf", description="Versi satu.")
+        self.write_target()
+        self.assertEqual(self.run_publish("--file", self.target)[0], 0)
+        with open(self.archive(), "rb") as fh:
+            first_bytes = fh.read()
+        target_before = self.read(self.target)
+
+        self.write_skill("baca-pdf", description="Versi dua.")
+        code, err = self.run_publish_err("--file", self.target)
+        self.assertEqual(code, 2)
+        self.assertIn("arsip rilis sudah ada", err)
+        self.assertIn("--force", err)
+        with open(self.archive(), "rb") as fh:
+            self.assertEqual(fh.read(), first_bytes)
+        self.assertEqual(self.read(self.target), target_before)
+
+        code, out = self.run_publish("--file", self.target, "--force")
+        self.assertEqual(code, 0)
+        self.assertIn("   lulus: potong rilis", out)
+        self.assertIn("   lulus: perbarui katalog %s" % self.target, out)
+        self.assertIn("   langkah: 2 | lulus: 2 | gagal: 0", out)
+        with open(self.archive(), "rb") as fh:
+            self.assertNotEqual(fh.read(), first_bytes)
+        self.assertIn("| baca-pdf | Versi dua. | - | 0 |", self.read(self.target))
+
+    # --- masukan katalog salah gagal sebelum arsip ditulis ---
+
+    def test_bad_catalog_markers_fail_before_cutting(self):
+        self.write_skill("baca-pdf")
+        self.write_target(markers=False)
+
+        code, err = self.run_publish_err("--file", self.target)
+        self.assertEqual(code, 2)
+        self.assertIn("penanda tidak sah", err)
+        self.assertFalse(os.path.exists(self.archive()))
+        self.assertFalse(os.path.exists(self.notes()))
+
+        missing = os.path.join(self.root, "tidak-ada.md")
+        code, err = self.run_publish_err("--file", missing)
+        self.assertEqual(code, 2)
+        self.assertIn("tidak ditemukan", err)
+
+        directory_target = os.path.join(self.root, "folder.md")
+        os.makedirs(directory_target)
+        code, err = self.run_publish_err("--file", directory_target)
+        self.assertEqual(code, 2)
+        self.assertIn("berupa direktori", err)
+        self.assertFalse(os.path.exists(self.archive()))
+
+    # --- langkah gagal dan pustaka salah ---
+
+    def test_step_failure_and_bad_library(self):
+        self.write_skill("baca-pdf")
+        self.write_target()
+        target_before = self.read(self.target)
+        with open(self.releases, "w", encoding="utf-8") as fh:
+            fh.write("bukan direktori\n")
+
+        code, out = self.run_publish("--file", self.target)
+        self.assertEqual(code, 1)
+        self.assertIn("   gagal: potong rilis", out)
+        self.assertNotIn("perbarui katalog", out)
+        self.assertIn("   langkah: 1 | lulus: 0 | gagal: 1", out)
+        self.assertEqual(self.read(self.target), target_before)
+
+        missing = os.path.join(self.root, "tidak-ada")
+        err = io.StringIO()
+        with redirect_stdout(io.StringIO()), redirect_stderr(err):
+            code = release_publish.main(
+                [missing, "--out-dir", self.releases]
+            )
         self.assertEqual(code, 2)
         self.assertIn("bukan direktori", err.getvalue())
 

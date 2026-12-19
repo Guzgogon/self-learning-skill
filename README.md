@@ -92,10 +92,11 @@ self-learning/
 │   ├── skill_restore.py        # pulihkan satu Skill dari .learning/archive ke pustaka
 │   ├── archive_list.py         # daftar Skill di arsip + alasan dari entri ledger
 │   ├── help_all.py             # daftar semua skrip .py + ringkasan docstring-nya
-│   └── skill_replace.py        # ganti satu teks di berkas Skill (--from/--to, --check)
+│   ├── skill_replace.py        # ganti satu teks di berkas Skill (--from/--to, --check)
+│   └── release_publish.py      # potong rilis lalu perbarui blok katalog README
 └── evals/
     ├── evals.json              # evaluasi untuk Skill ini sendiri
-    └── tests/test_scripts.py   # unit test untuk ketiga puluh sembilan skrip
+    └── tests/test_scripts.py   # unit test untuk empat puluh skrip
 
 .github/workflows/test.yml      # jalankan validator + unit test di CI
 
@@ -190,6 +191,7 @@ Kalau agent Anda bukan Claude Code tapi memakai format Agent Skills (API `contai
 | Daftar Skill di arsip beserta alasannya | `python scripts/archive_list.py .learning/archive` |
 | Daftar semua skrip dan kegunaannya | `python scripts/help_all.py` |
 | Ganti satu teks di berkas semua Skill | `python scripts/skill_replace.py ~/.claude/skills --from lama --to baru` |
+| Potong rilis lalu perbarui katalog README | `python scripts/release_publish.py ~/.claude/skills --out-dir rilis --file README.md` |
 | Cari Skill yang cocok untuk satu pertanyaan | `python scripts/skill_find.py ~/.claude/skills "ekstrak teks dari PDF"` |
 | Kemas pustaka Skill jadi satu arsip | `python scripts/library_pack.py ~/.claude/skills --out pustaka.zip` |
 | Buka arsip pustaka ke direktori tujuan | `python scripts/library_unpack.py pustaka.zip <dir-tujuan>` |
