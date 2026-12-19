@@ -6139,7 +6139,7 @@ class SkillArchiveTests(unittest.TestCase):
         with open(os.path.join(old_dir, "SKILL.md"), "w", encoding="utf-8") as fh:
             fh.write("# Versi satu\n")
 
-        code, err = self.run_archive(
+        code, err = self.run_archive_err(
             "lama", "--reason", "sudah usang", "--archive", self.archive,
             "--file", self.ledger_file, "--yes",
         )
@@ -6208,14 +6208,14 @@ class SkillArchiveTests(unittest.TestCase):
         self.write_skill("lain")
         os.makedirs(os.path.join(self.library, "tanpa-skill-md"))
 
-        code, err = self.run_archive(
+        code, err = self.run_archive_err(
             "tidak-ada", "--reason", "x", "--archive", self.archive, "--yes"
         )
         self.assertEqual(code, 2)
         self.assertIn("Skill tidak ditemukan", err)
         self.assertFalse(os.path.exists(self.archive))
 
-        code, err = self.run_archive(
+        code, err = self.run_archive_err(
             "tanpa-skill-md", "--reason", "x", "--archive", self.archive,
             "--yes",
         )
@@ -6225,7 +6225,7 @@ class SkillArchiveTests(unittest.TestCase):
         not_dir = os.path.join(self.root, "arsip.md")
         with open(not_dir, "w", encoding="utf-8") as fh:
             fh.write("bukan direktori\n")
-        code, err = self.run_archive(
+        code, err = self.run_archive_err(
             "lain", "--reason", "x", "--archive", not_dir, "--yes"
         )
         self.assertEqual(code, 2)
