@@ -2,13 +2,18 @@
 """Jalankan semua pemeriksaan pustaka Skill yang hanya membaca dalam satu perintah.
 
 Pemakaian:
-    python scripts/ci_check.py <dir-pustaka> [--file <berkas.md>]
+    python scripts/ci_check.py <dir-pustaka> [--only <nama>] [--file <berkas.md>]
 
 Pemeriksaan yang dijalankan:
   - validasi ketat tiap Skill lewat `validate_skill.py --strict`
   - check eval lewat `run_evals.py` untuk direktori pustaka
   - pemeriksaan tautan relatif lewat `link_check.py`
   - pemeriksaan blok katalog lewat `catalog_check.py`, hanya bila --file diberi
+
+Dengan --only <nama>, validasi ketat, check eval, dan pemeriksaan tautan hanya
+dijalankan untuk Skill itu saja; pemeriksaan katalog tetap berlaku untuk seluruh
+pustaka bila --file diberi. Nama Skill yang tidak ada di pustaka menggagalkan
+perintah dengan pesan yang jelas.
 
 Setiap pemeriksaan dicetak satu baris `lulus` atau `gagal` beserta nama
 pemeriksaannya, lalu satu baris ringkasan jumlah pemeriksaan yang lulus dan
@@ -91,6 +96,14 @@ def cmd_check(args):
             return 2
 
     entries = library_pack.skill_entries(library)
+    if args.only:
+        if args.only not in entries:
+            print(
+                "ERROR Skill tidak ditemukan: %s di %s" % (args.only, library),
+                file=sys.stderr,
+            )
+            return 2
+        entries = [args.only]
     print("== Periksa CI %s (%d Skill)" % (library, len(entries)))
     if not entries:
         print("   tidak ada direktori berisi SKILL.md di sini")
@@ -103,9 +116,12 @@ def cmd_check(args):
     results.append(
         ("validasi ketat", not failed_validation, ", ".join(failed_validation))
     )
+    eval_argv = [library]
+    if args.only:
+        eval_argv += ["--only", args.only]
     results.append((
         "eval",
-        run_quietly(run_evals.main, [library]) == 0,
+        run_quietly(run_evals.main, eval_argv) == 0,
         "",
     ))
     failed_links = check_links(skills)
@@ -141,6 +157,10 @@ def build_parser():
         description="Jalankan semua pemeriksaan pustaka Skill yang hanya membaca."
     )
     parser.add_argument("library", help="direktori pustaka yang berisi <nama>/SKILL.md")
+    parser.add_argument(
+        "--only",
+        help="hanya jalankan validasi ketat, eval, dan pemeriksaan tautan untuk Skill ini",
+    )
     parser.add_argument(
         "--file",
         help="berkas Markdown tujuan (mis. README.md) untuk pemeriksaan katalog",

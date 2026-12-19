@@ -6694,5 +6694,192 @@ class ArchiveListTests(unittest.TestCase):
         self.assertEqual(self.read(os.path.join(skill_dir, "SKILL.md")), skill_before)
 
 
+class CiCheckOnlyTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = self.tmp.name
+        self.library = os.path.join(self.root, "pustaka")
+        os.makedirs(self.library)
+        self.target = os.path.join(self.root, "README.md")
+
+    def write_skill(self, name, description, links=None, sumber=True,
+                    evals="[]\n"):
+        skill_dir = os.path.join(self.library, name)
+        os.makedirs(skill_dir, exist_ok=True)
+        body = [
+            "---",
+            "name: %s" % name,
+            "description: %s" % description,
+            "---",
+            "",
+            "# %s" % name.title(),
+            "",
+        ]
+        for link in links or []:
+            body.append(link)
+        if sumber:
+            body += [
+                "",
+                "## Sumber",
+                "",
+                "| Klaim | Sumber | Tanggal | Versi | Keyakinan |",
+                "|---|---|---|---|---|",
+                "| Teks | probe: baca | 2026-12-18 | 1 | A |",
+            ]
+        with open(os.path.join(skill_dir, "SKILL.md"), "w", encoding="utf-8") as fh:
+            fh.write("\n".join(body) + "\n")
+        os.makedirs(os.path.join(skill_dir, "evals"), exist_ok=True)
+        with open(
+            os.path.join(skill_dir, "evals", "evals.json"), "w", encoding="utf-8"
+        ) as fh:
+            fh.write(evals)
+        return skill_dir
+
+    def write_target(self, text):
+        with open(self.target, "w", encoding="utf-8") as fh:
+            fh.write(text)
+
+    def read(self, path):
+        with open(path, encoding="utf-8") as fh:
+            return fh.read()
+
+    def target_with_markers(self):
+        return (
+            "# Proyek\n"
+            "\n"
+            "Teks atas.\n"
+            "%s\n"
+            "%s\n"
+            "## Bagian lain\n"
+            % (
+                catalog_insert.START_MARKER,
+                catalog_insert.END_MARKER,
+            )
+        )
+
+    def insert_catalog(self):
+        return run_quiet(
+            catalog_insert.main, [self.library, "--file", self.target]
+        )
+
+    def run_check(self, *extra):
+        return run_quiet(ci_check.main, [self.library] + list(extra))
+
+    def run_check_err(self, *extra):
+        err = io.StringIO()
+        with redirect_stdout(io.StringIO()), redirect_stderr(err):
+            code = ci_check.main([self.library] + list(extra))
+        return code, err.getvalue()
+
+    # --- pemeriksaan hanya untuk satu Skill ---
+
+    def test_only_limits_validation_eval_and_links(self):
+        self.write_skill("baca-pdf", "Mengekstrak teks dari PDF.")
+        self.write_skill("rusak-validasi", "Tanpa bagian Sumber.", sumber=False)
+        self.write_skill(
+            "rusak-tautan", "Tautan rusak.",
+            links=["Lihat [x](reference/hilang.md)."],
+        )
+
+        code, out = self.run_check("--only", "baca-pdf")
+        self.assertEqual(code, 0)
+        self.assertIn("== Periksa CI %s (1 Skill)" % self.library, out)
+        self.assertIn("   lulus: validasi ketat", out)
+        self.assertIn("   lulus: eval", out)
+        self.assertIn("   lulus: tautan", out)
+        self.assertNotIn("katalog", out)
+        self.assertIn("   pemeriksaan: 3 | lulus: 3 | gagal: 0", out)
+
+        code, out = self.run_check()
+        self.assertEqual(code, 1)
+        self.assertIn("   pemeriksaan: 3 | lulus: 1 | gagal: 2", out)
+
+    # --- eval Skill lain tidak ikut dijalankan ---
+
+    def test_only_skips_eval_cases_of_other_skills(self):
+        self.write_skill("baca-pdf", "Mengekstrak teks dari PDF.")
+        self.write_skill(
+            "rusak-eval", "Eval gagal.",
+            evals='[{"skills": ["rusak-eval"], "query": "x", '
+                  '"checks": [{"type": "file_exists", "path": "tidak-ada.md"}]}]\n',
+        )
+
+        code, out = self.run_check("--only", "baca-pdf")
+        self.assertEqual(code, 0)
+        self.assertIn("   lulus: validasi ketat", out)
+        self.assertIn("   lulus: eval", out)
+        self.assertIn("   lulus: tautan", out)
+        self.assertIn("   pemeriksaan: 3 | lulus: 3 | gagal: 0", out)
+
+        code, out = self.run_check("--only", "rusak-eval")
+        self.assertEqual(code, 1)
+        self.assertIn("   lulus: validasi ketat", out)
+        self.assertIn("   gagal: eval", out)
+        self.assertIn("   lulus: tautan", out)
+        self.assertIn("   pemeriksaan: 3 | lulus: 2 | gagal: 1", out)
+
+    # --- pemeriksaan katalog tetap berlaku untuk seluruh pustaka ---
+
+    def test_only_keeps_catalog_check_for_whole_library(self):
+        self.write_skill("baca-pdf", "Mengekstrak teks dari PDF.")
+        self.write_target(self.target_with_markers())
+        self.assertEqual(self.insert_catalog()[0], 0)
+        self.write_skill("skill-baru", "Skill baru.")
+
+        code, out = self.run_check("--only", "baca-pdf", "--file", self.target)
+        self.assertEqual(code, 1)
+        self.assertIn("   lulus: validasi ketat", out)
+        self.assertIn("   lulus: eval", out)
+        self.assertIn("   lulus: tautan", out)
+        self.assertIn("   gagal: katalog %s" % self.target, out)
+        self.assertIn("   pemeriksaan: 4 | lulus: 3 | gagal: 1", out)
+
+    # --- nama Skill tidak ada ---
+
+    def test_only_unknown_skill_fails_with_clear_message(self):
+        self.write_skill("baca-pdf", "Mengekstrak teks dari PDF.")
+
+        err = io.StringIO()
+        with redirect_stdout(io.StringIO()), redirect_stderr(err):
+            code = ci_check.main([self.library, "--only", "tidak-ada"])
+        self.assertEqual(code, 2)
+        self.assertIn("Skill tidak ditemukan", err.getvalue())
+        self.assertIn("tidak-ada", err.getvalue())
+
+        code, err = self.run_check_err("--only", "tidak-ada")
+        self.assertEqual(code, 2)
+        self.assertIn("Skill tidak ditemukan", err)
+
+        empty = os.path.join(self.root, "pustaka-kosong")
+        os.makedirs(empty)
+        err = io.StringIO()
+        with redirect_stdout(io.StringIO()), redirect_stderr(err):
+            code = ci_check.main([empty, "--only", "baca-pdf"])
+        self.assertEqual(code, 2)
+        self.assertIn("Skill tidak ditemukan", err.getvalue())
+
+    # --- --only tidak menulis berkas apa pun ---
+
+    def test_only_is_read_only(self):
+        skill_dir = self.write_skill("baca-pdf", "Mengekstrak teks dari PDF.")
+        self.write_skill("kompres-pdf", "Mengompres PDF.")
+        self.write_target(self.target_with_markers())
+        self.assertEqual(self.insert_catalog()[0], 0)
+        target_before = self.read(self.target)
+        skill_before = self.read(os.path.join(skill_dir, "SKILL.md"))
+        listing_before = sorted(os.listdir(self.library))
+
+        code, out = self.run_check("--only", "baca-pdf", "--file", self.target)
+        self.assertEqual(code, 0)
+        self.assertIn("   lulus: katalog %s" % self.target, out)
+        self.assertIn("   pemeriksaan: 4 | lulus: 4 | gagal: 0", out)
+        self.assertEqual(self.read(self.target), target_before)
+        self.assertEqual(
+            self.read(os.path.join(skill_dir, "SKILL.md")), skill_before
+        )
+        self.assertEqual(sorted(os.listdir(self.library)), listing_before)
+
+
 if __name__ == "__main__":
     unittest.main()

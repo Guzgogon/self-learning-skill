@@ -201,6 +201,7 @@ Kalau agent Anda bukan Claude Code tapi memakai format Agent Skills (API `contai
 | Periksa katalog di README sudah mutakhir | `python scripts/catalog_check.py ~/.claude/skills --file README.md` |
 | Perbarui katalog di README bila perlu | `python scripts/catalog_update.py ~/.claude/skills --file README.md` |
 | Jalankan semua pemeriksaan pustaka sekaligus | `python scripts/ci_check.py ~/.claude/skills --file README.md` |
+| Periksa satu Skill saja lewat gerbang CI | `python scripts/ci_check.py ~/.claude/skills --only <nama>` |
 | Bandingkan statistik dua pustaka | `python scripts/library_stats_diff.py ~/.claude/skills lama/skills` |
 | Simpan satu fakta | `python scripts/memory.py remember --id <id> --statement "..." --confidence B --source <probe>` |
 | Cari fakta yang boleh dipakai | `python scripts/memory.py recall --query <kata>` |
