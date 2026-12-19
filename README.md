@@ -71,6 +71,7 @@ self-learning/
 │   ├── library_catalog.py      # tulis katalog Markdown semua Skill (nama, deskripsi, status, klaim)
 │   ├── release_notes.py        # catatan rilis Markdown dari perbandingan dua arsip/pustaka
 │   ├── release_cut.py          # potong rilis: arsip bertanggal + catatan rilis Markdown
+│   ├── release_list.py         # daftar arsip rilis bertanggal + catatan di sebelahnya
 │   ├── catalog_insert.py       # sisipkan katalog Markdown di antara penanda berkas
 │   ├── skill_grep.py           # cari kata/pola regex di semua berkas Skill, hanya membaca
 │   ├── link_fix.py             # perbaiki tautan relatif Skill sesuai usulan link_check
@@ -83,7 +84,7 @@ self-learning/
 │   └── memory.py               # fakta jangka panjang: simpan, cari, ekspor
 └── evals/
     ├── evals.json              # evaluasi untuk Skill ini sendiri
-    └── tests/test_scripts.py   # unit test untuk ketiga puluh dua skrip
+    └── tests/test_scripts.py   # unit test untuk ketiga puluh tiga skrip
 
 .github/workflows/test.yml      # jalankan validator + unit test di CI
 
@@ -181,6 +182,7 @@ Kalau agent Anda bukan Claude Code tapi memakai format Agent Skills (API `contai
 | Tulis katalog Markdown pustaka | `python scripts/library_catalog.py ~/.claude/skills --out katalog.md` |
 | Tulis catatan rilis dari dua arsip | `python scripts/release_notes.py lama.zip baru.zip --out rilis.md` |
 | Potong satu rilis: arsip bertanggal + catatan rilis | `python scripts/release_cut.py ~/.claude/skills --out-dir rilis` |
+| Daftar arsip rilis bertanggal | `python scripts/release_list.py rilis` |
 | Sisipkan katalog ke README di antara penanda | `python scripts/catalog_insert.py ~/.claude/skills --file README.md` |
 | Cari kata atau pola regex di semua berkas Skill | `python scripts/skill_grep.py ~/.claude/skills "kuirk"` |
 | Perbaiki tautan relatif rusak sesuai usulan | `python scripts/link_fix.py ~/.claude/skills --check` |

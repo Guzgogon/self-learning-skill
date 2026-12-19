@@ -62,6 +62,7 @@ catalog_check = load_script("catalog_check")
 catalog_update = load_script("catalog_update")
 ci_check = load_script("ci_check")
 library_stats_diff = load_script("library_stats_diff")
+release_list = load_script("release_list")
 
 
 def run_quiet(func, *args):
@@ -5605,6 +5606,224 @@ class LibraryStatsDiffTests(unittest.TestCase):
         code, err = self.run_diff_err(left=not_dir)
         self.assertEqual(code, 2)
         self.assertIn("kiri bukan direktori", err)
+
+
+class ReleaseListTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = self.tmp.name
+        self.releases = os.path.join(self.root, "rilis")
+        os.makedirs(self.releases)
+
+    def make_library(self, name):
+        library = os.path.join(self.root, name)
+        os.makedirs(library, exist_ok=True)
+        return library
+
+    def write_skill(self, library, name, description, reference=None):
+        skill_dir = os.path.join(library, name)
+        os.makedirs(skill_dir, exist_ok=True)
+        with open(os.path.join(skill_dir, "SKILL.md"), "w", encoding="utf-8") as fh:
+            fh.write(
+                "---\nname: %s\ndescription: %s\n---\n\n# %s\n" % (
+                    name, description, name.title(),
+                )
+            )
+        for rel, content in (reference or {}).items():
+            path = os.path.join(skill_dir, "reference", rel)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write(content)
+        return skill_dir
+
+    def pack(self, library, archive):
+        code, _ = run_quiet(library_pack.main, [library, "--out", archive])
+        self.assertEqual(code, 0)
+        return archive
+
+    def write_zip(self, name, entries):
+        path = os.path.join(self.releases, name)
+        with zipfile.ZipFile(path, "w") as archive:
+            for entry, content in entries.items():
+                archive.writestr(entry, content)
+        return path
+
+    def write_notes(self, date_text, content="catatan\n"):
+        path = os.path.join(self.releases, "release-%s.md" % date_text)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(content)
+        return path
+
+    def run_list(self, directory=None):
+        return run_quiet(
+            release_list.main, [directory or self.releases]
+        )
+
+    def run_list_err(self, directory):
+        err = io.StringIO()
+        with redirect_stdout(io.StringIO()), redirect_stderr(err):
+            code = release_list.main([directory])
+        return code, err.getvalue()
+
+    def read(self, path):
+        with open(path, encoding="utf-8") as fh:
+            return fh.read()
+
+    # --- daftar urut tanggal + catatan ---
+
+    def test_lists_archives_in_date_order_with_notes(self):
+        library = self.make_library("pustaka")
+        self.write_skill(library, "satu", "Skill satu.")
+        self.pack(library, os.path.join(self.releases, "release-2026-12-18.zip"))
+
+        library = self.make_library("pustaka-dua")
+        self.write_skill(library, "dua", "Skill dua.")
+        self.write_skill(library, "tiga", "Skill tiga.")
+        self.pack(library, os.path.join(self.releases, "release-2026-12-19.zip"))
+        self.write_notes("2026-12-19")
+
+        listing_before = sorted(os.listdir(self.releases))
+        archive_path = os.path.join(self.releases, "release-2026-12-18.zip")
+        with open(archive_path, "rb") as fh:
+            archive_before = fh.read()
+
+        code, out = self.run_list()
+        self.assertEqual(code, 0)
+        self.assertIn("== Daftar rilis %s (2 arsip)" % self.releases, out)
+        self.assertIn(
+            "   2026-12-18  release-2026-12-18.zip  1 Skill | 1 berkas | "
+            "catatan: tidak ada",
+            out,
+        )
+        self.assertIn(
+            "   2026-12-19  release-2026-12-19.zip  2 Skill | 2 berkas | "
+            "catatan: ada",
+            out,
+        )
+        self.assertLess(
+            out.index("2026-12-18  release-2026-12-18.zip"),
+            out.index("2026-12-19  release-2026-12-19.zip"),
+        )
+        self.assertIn("   arsip: 2 | rusak: 0 | catatan: 1", out)
+
+        # skrip hanya membaca
+        self.assertEqual(sorted(os.listdir(self.releases)), listing_before)
+        with open(archive_path, "rb") as fh:
+            self.assertEqual(fh.read(), archive_before)
+
+    # --- arsip rusak dilaporkan tanpa menggagalkan daftar ---
+
+    def test_broken_archives_reported_without_failing(self):
+        library = self.make_library("pustaka")
+        self.write_skill(library, "satu", "Skill satu.")
+        self.pack(library, os.path.join(self.releases, "release-2026-12-18.zip"))
+        self.write_notes("2026-12-19")
+
+        with open(
+            os.path.join(self.releases, "release-2026-12-19.zip"), "w",
+            encoding="utf-8",
+        ) as fh:
+            fh.write("bukan arsip\n")
+        self.write_zip("release-2026-12-20.zip", {"skill/SKILL.md": "# x\n"})
+        self.write_zip(
+            "release-2026-12-21.zip", {"manifest.json": "{bukan json\n"}
+        )
+        self.write_zip(
+            "release-2026-12-22.zip", {"manifest.json": '{"v": 1}\n'}
+        )
+
+        code, out = self.run_list()
+        self.assertEqual(code, 0)
+        self.assertIn(
+            "   2026-12-18  release-2026-12-18.zip  1 Skill | 1 berkas | "
+            "catatan: tidak ada",
+            out,
+        )
+        self.assertIn(
+            "   2026-12-19  release-2026-12-19.zip  [rusak] bukan arsip zip | "
+            "catatan: ada",
+            out,
+        )
+        self.assertIn(
+            "   2026-12-20  release-2026-12-20.zip  [rusak] manifest.json "
+            "tidak ada | catatan: tidak ada",
+            out,
+        )
+        self.assertIn(
+            "   2026-12-21  release-2026-12-21.zip  [rusak] manifest.json "
+            "tidak sah | catatan: tidak ada",
+            out,
+        )
+        self.assertIn(
+            "   2026-12-22  release-2026-12-22.zip  [rusak] manifest.json "
+            "tidak memuat daftar skills | catatan: tidak ada",
+            out,
+        )
+        self.assertIn("   arsip: 5 | rusak: 4 | catatan: 1", out)
+
+    # --- jumlah Skill dan berkas dijumlahkan dari manifest ---
+
+    def test_skill_and_file_counts_are_summed(self):
+        library = self.make_library("pustaka")
+        self.write_skill(
+            library, "baca-pdf", "Mengekstrak teks dari PDF.",
+            reference={"kuirk.md": "kuirk pdf\n"},
+        )
+        self.write_skill(library, "kompres-pdf", "Mengompres PDF.")
+        self.pack(library, os.path.join(self.releases, "release-2026-12-18.zip"))
+        self.write_zip(
+            "release-2026-12-19.zip",
+            {"manifest.json": '{"v": 1, "skills": [{"name": "x", "files": "2"}]}\n'},
+        )
+
+        code, out = self.run_list()
+        self.assertEqual(code, 0)
+        self.assertIn(
+            "   2026-12-18  release-2026-12-18.zip  2 Skill | 3 berkas | "
+            "catatan: tidak ada",
+            out,
+        )
+        self.assertIn(
+            "   2026-12-19  release-2026-12-19.zip  [rusak] jumlah berkas "
+            "tidak sah | catatan: tidak ada",
+            out,
+        )
+        self.assertIn("   arsip: 2 | rusak: 1 | catatan: 0", out)
+
+    # --- direktori kosong dan berkas lain dilewati ---
+
+    def test_empty_directory_and_unrelated_entries(self):
+        code, out = self.run_list()
+        self.assertEqual(code, 0)
+        self.assertIn("== Daftar rilis %s (0 arsip)" % self.releases, out)
+        self.assertIn("   tidak ada arsip release-<tanggal>.zip di sini", out)
+        self.assertNotIn("Ringkasan", out)
+
+        for name in ("release-lain.zip", "README.md", "release-2026-12-18.txt"):
+            with open(os.path.join(self.releases, name), "w", encoding="utf-8") as fh:
+                fh.write("bukan arsip rilis\n")
+        os.makedirs(os.path.join(self.releases, "release-2026-12-18.zip"))
+
+        code, out = self.run_list()
+        self.assertEqual(code, 0)
+        self.assertIn("== Daftar rilis %s (0 arsip)" % self.releases, out)
+        self.assertIn("   tidak ada arsip release-<tanggal>.zip di sini", out)
+
+    # --- direktori salah ---
+
+    def test_rejects_non_directory(self):
+        missing = os.path.join(self.root, "tidak-ada")
+        code, err = self.run_list_err(missing)
+        self.assertEqual(code, 2)
+        self.assertIn("bukan direktori", err)
+
+        not_dir = os.path.join(self.root, "berkas.zip")
+        with open(not_dir, "w", encoding="utf-8") as fh:
+            fh.write("bukan direktori\n")
+        code, err = self.run_list_err(not_dir)
+        self.assertEqual(code, 2)
+        self.assertIn("bukan direktori", err)
 
 
 if __name__ == "__main__":
