@@ -63,6 +63,7 @@ catalog_update = load_script("catalog_update")
 ci_check = load_script("ci_check")
 library_stats_diff = load_script("library_stats_diff")
 release_list = load_script("release_list")
+health_report = load_script("health_report")
 
 
 def run_quiet(func, *args):
@@ -5824,6 +5825,218 @@ class ReleaseListTests(unittest.TestCase):
         code, err = self.run_list_err(not_dir)
         self.assertEqual(code, 2)
         self.assertIn("bukan direktori", err)
+
+
+class HealthReportTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = self.tmp.name
+        self.library = os.path.join(self.root, "pustaka")
+        os.makedirs(self.library)
+        self.ledger_file = os.path.join(self.root, "ledger.jsonl")
+
+    def write_skill(self, name, description, status="trial", sourced=None, label="A"):
+        skill_dir = os.path.join(self.library, name)
+        os.makedirs(skill_dir, exist_ok=True)
+        body = [
+            "---",
+            "name: %s" % name,
+            "description: %s" % description,
+            "---",
+            "",
+            "# %s" % name.title(),
+            "",
+            "Status: %s" % status,
+            "",
+            "## Sumber",
+            "",
+            "| Klaim | Sumber | Tanggal | Versi | Keyakinan |",
+            "|---|---|---|---|---|",
+            "| Teks | probe: baca | %s | 1 | %s |"
+            % (sourced or date.today().isoformat(), label),
+        ]
+        with open(os.path.join(skill_dir, "SKILL.md"), "w", encoding="utf-8") as fh:
+            fh.write("\n".join(body) + "\n")
+        os.makedirs(os.path.join(skill_dir, "evals"), exist_ok=True)
+        with open(
+            os.path.join(skill_dir, "evals", "evals.json"), "w", encoding="utf-8"
+        ) as fh:
+            fh.write("[]\n")
+        return skill_dir
+
+    def write_ledger(self, entries):
+        with open(self.ledger_file, "w", encoding="utf-8") as fh:
+            for target, day in entries:
+                fh.write(
+                    json.dumps({"date": day, "target": target}) + "\n"
+                )
+
+    def run_report(self, *extra):
+        return run_quiet(
+            health_report.main, [self.library] + list(extra)
+        )
+
+    def run_report_err(self, *extra):
+        err = io.StringIO()
+        with redirect_stdout(io.StringIO()), redirect_stderr(err):
+            code = health_report.main([self.library] + list(extra))
+        return code, err.getvalue()
+
+    def read(self, path):
+        with open(path, encoding="utf-8") as fh:
+            return fh.read()
+
+    # --- berkas Markdown per Skill + ringkasan ---
+
+    def test_writes_markdown_report_per_skill_with_summary(self):
+        skill_dir = self.write_skill(
+            "baca-pdf", "Mengekstrak isi dokumen."
+        )
+        self.write_skill(
+            "kompres-pdf", "Menipiskan ukuran arsip.", status="draft"
+        )
+        self.write_ledger([("baca-pdf", date.today().isoformat())])
+        skill_md = os.path.join(skill_dir, "SKILL.md")
+        skill_before = self.read(skill_md)
+        listing_before = sorted(os.listdir(self.library))
+
+        out_file = os.path.join(self.root, "laporan", "kesehatan.md")
+        code, out = self.run_report(
+            "--out", out_file, "--file", self.ledger_file
+        )
+        self.assertEqual(code, 0)
+        self.assertIn(
+            "Laporan kesehatan: %s (2 Skill | 2 temuan)" % out_file, out
+        )
+
+        report = self.read(out_file)
+        self.assertTrue(report.startswith("# Laporan Kesehatan Pustaka\n"))
+        self.assertIn("Pustaka: %s (2 Skill)" % self.library, report)
+        self.assertIn("## baca-pdf\n\n- [OK] tidak ada temuan\n", report)
+        self.assertIn(
+            "- [arsip] draft: belum pernah dipromosikan", report
+        )
+        self.assertIn(
+            "- [arsip] catatan lama: tidak ada catatan di ledger untuk target ini",
+            report,
+        )
+        self.assertIn("  - aksi: ", report)
+        self.assertTrue(
+            report.endswith(
+                "## Ringkasan\n\nSkill: 2 | dengan temuan: 1 | temuan: 2\n"
+            )
+        )
+        self.assertLess(report.index("## baca-pdf"), report.index("## kompres-pdf"))
+        self.assertLess(
+            report.index("## kompres-pdf"), report.index("## Ringkasan")
+        )
+
+        # berkas Skill asal tidak berubah
+        self.assertEqual(self.read(skill_md), skill_before)
+        self.assertEqual(sorted(os.listdir(self.library)), listing_before)
+
+    # --- cetak ke stdout tanpa --out ---
+
+    def test_prints_markdown_to_stdout_without_out(self):
+        self.write_skill("baca-pdf", "Mengekstrak isi dokumen.")
+        self.write_ledger([("baca-pdf", date.today().isoformat())])
+
+        code, out = self.run_report("--file", self.ledger_file)
+        self.assertEqual(code, 0)
+        self.assertTrue(out.startswith("# Laporan Kesehatan Pustaka\n"))
+        self.assertIn("Pustaka: %s (1 Skill)" % self.library, out)
+        self.assertIn("## baca-pdf\n\n- [OK] tidak ada temuan\n", out)
+        self.assertTrue(
+            out.endswith(
+                "## Ringkasan\n\nSkill: 1 | dengan temuan: 0 | temuan: 0\n"
+            )
+        )
+
+    # --- --months dan --max-age ---
+
+    def test_months_and_max_age_options(self):
+        old_source = (date.today() - timedelta(days=60)).isoformat()
+        old_ledger = (date.today() - timedelta(days=30)).isoformat()
+        self.write_skill(
+            "baca-pdf", "Mengekstrak isi dokumen.", sourced=old_source
+        )
+        self.write_ledger([("baca-pdf", old_ledger)])
+
+        code, out = self.run_report("--file", self.ledger_file)
+        self.assertEqual(code, 0)
+        self.assertIn("- [OK] tidak ada temuan", out)
+        self.assertIn("Skill: 1 | dengan temuan: 0 | temuan: 0", out)
+
+        code, out = self.run_report(
+            "--file", self.ledger_file, "--max-age", "30"
+        )
+        self.assertEqual(code, 0)
+        self.assertIn("sumber kedaluwarsa", out)
+        self.assertNotIn("- [OK] tidak ada temuan", out)
+
+        code, out = self.run_report(
+            "--file", self.ledger_file, "--months", "0"
+        )
+        self.assertEqual(code, 0)
+        self.assertIn("catatan lama", out)
+        self.assertNotIn("sumber kedaluwarsa", out)
+
+        code, err = self.run_report_err("--file", self.ledger_file, "--months", "-1")
+        self.assertEqual(code, 2)
+        self.assertIn("tidak boleh negatif", err)
+
+        code, err = self.run_report_err("--file", self.ledger_file, "--max-age", "-1")
+        self.assertEqual(code, 2)
+        self.assertIn("tidak boleh negatif", err)
+
+    # --- direktori tujuan dibuat, masukan salah ---
+
+    def test_creates_output_directory_and_rejects_bad_input(self):
+        self.write_skill("baca-pdf", "Mengekstrak isi dokumen.")
+        self.write_ledger([("baca-pdf", date.today().isoformat())])
+
+        out_file = os.path.join(self.root, "a", "b", "laporan.md")
+        code, out = self.run_report(
+            "--out", out_file, "--file", self.ledger_file
+        )
+        self.assertEqual(code, 0)
+        self.assertTrue(os.path.isfile(out_file))
+        self.assertIn("# Laporan Kesehatan Pustaka", self.read(out_file))
+
+        directory_target = os.path.join(self.root, "folder.md")
+        os.makedirs(directory_target)
+        code, err = self.run_report_err(
+            "--out", directory_target, "--file", self.ledger_file
+        )
+        self.assertEqual(code, 1)
+        self.assertIn("gagal menulis", err)
+
+        missing = os.path.join(self.root, "tidak-ada")
+        err = io.StringIO()
+        with redirect_stdout(io.StringIO()), redirect_stderr(err):
+            code = health_report.main([missing])
+        self.assertEqual(code, 2)
+        self.assertIn("bukan direktori", err.getvalue())
+
+    # --- pustaka kosong ---
+
+    def test_empty_library_report(self):
+        out_file = os.path.join(self.root, "kosong.md")
+        code, out = self.run_report("--out", out_file)
+        self.assertEqual(code, 0)
+        self.assertIn(
+            "Laporan kesehatan: %s (0 Skill | 0 temuan)" % out_file, out
+        )
+
+        report = self.read(out_file)
+        self.assertIn("Pustaka: %s (0 Skill)" % self.library, report)
+        self.assertIn("tidak ada direktori berisi SKILL.md di sini", report)
+        self.assertTrue(
+            report.endswith(
+                "## Ringkasan\n\nSkill: 0 | dengan temuan: 0 | temuan: 0\n"
+            )
+        )
 
 
 if __name__ == "__main__":

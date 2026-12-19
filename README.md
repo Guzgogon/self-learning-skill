@@ -62,6 +62,7 @@ self-learning/
 │   ├── selection_eval.py       # uji pemilihan Skill dari deskripsi, tanpa model
 │   ├── stale_skills.py         # saran arsip/gabung untuk Skill yang lama, hanya membaca
 │   ├── library_health.py       # papan kesehatan pustaka: semua pemeriksaan, hanya membaca
+│   ├── health_report.py        # laporan kesehatan pustaka sebagai Markdown (stdout atau --out)
 │   ├── skill_find.py           # cari Skill paling cocok untuk satu query, hanya membaca
 │   ├── library_pack.py         # kemas seluruh pustaka Skill menjadi satu arsip zip
 │   ├── library_unpack.py       # buka arsip pustaka ke direktori tujuan
@@ -84,7 +85,7 @@ self-learning/
 │   └── memory.py               # fakta jangka panjang: simpan, cari, ekspor
 └── evals/
     ├── evals.json              # evaluasi untuk Skill ini sendiri
-    └── tests/test_scripts.py   # unit test untuk ketiga puluh tiga skrip
+    └── tests/test_scripts.py   # unit test untuk ketiga puluh empat skrip
 
 .github/workflows/test.yml      # jalankan validator + unit test di CI
 
@@ -173,6 +174,7 @@ Kalau agent Anda bukan Claude Code tapi memakai format Agent Skills (API `contai
 | Uji pemilihan Skill dari deskripsi | `python scripts/selection_eval.py ~/.claude/skills` |
 | Saran pengarsipan Skill lama | `python scripts/stale_skills.py ~/.claude/skills` |
 | Papan kesehatan satu pustaka | `python scripts/library_health.py ~/.claude/skills` |
+| Laporan kesehatan pustaka ke Markdown | `python scripts/health_report.py ~/.claude/skills --out laporan.md` |
 | Cari Skill yang cocok untuk satu pertanyaan | `python scripts/skill_find.py ~/.claude/skills "ekstrak teks dari PDF"` |
 | Kemas pustaka Skill jadi satu arsip | `python scripts/library_pack.py ~/.claude/skills --out pustaka.zip` |
 | Buka arsip pustaka ke direktori tujuan | `python scripts/library_unpack.py pustaka.zip <dir-tujuan>` |
