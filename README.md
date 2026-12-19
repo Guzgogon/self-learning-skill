@@ -73,11 +73,12 @@ self-learning/
 │   ├── link_fix.py             # perbaiki tautan relatif Skill sesuai usulan link_check
 │   ├── library_stats.py        # ringkasan statistik pustaka: berkas, baris, status, keyakinan
 │   ├── catalog_check.py        # periksa blok katalog di berkas sudah mutakhir, hanya membaca
+│   ├── catalog_update.py       # perbarui blok katalog di berkas bila tidak mutakhir
 │   ├── ledger.py               # riwayat belajar + audit
 │   └── memory.py               # fakta jangka panjang: simpan, cari, ekspor
 └── evals/
     ├── evals.json              # evaluasi untuk Skill ini sendiri
-    └── tests/test_scripts.py   # unit test untuk keduapuluh sembilan skrip
+    └── tests/test_scripts.py   # unit test untuk ketiga puluh skrip
 
 .github/workflows/test.yml      # jalankan validator + unit test di CI
 
@@ -180,6 +181,7 @@ Kalau agent Anda bukan Claude Code tapi memakai format Agent Skills (API `contai
 | Perbaiki tautan relatif rusak sesuai usulan | `python scripts/link_fix.py ~/.claude/skills --check` |
 | Ringkasan statistik satu pustaka | `python scripts/library_stats.py ~/.claude/skills` |
 | Periksa katalog di README sudah mutakhir | `python scripts/catalog_check.py ~/.claude/skills --file README.md` |
+| Perbarui katalog di README bila perlu | `python scripts/catalog_update.py ~/.claude/skills --file README.md` |
 | Simpan satu fakta | `python scripts/memory.py remember --id <id> --statement "..." --confidence B --source <probe>` |
 | Cari fakta yang boleh dipakai | `python scripts/memory.py recall --query <kata>` |
 | Ekspor memori untuk vector store | `python scripts/memory.py export --out memory-export.jsonl` |
