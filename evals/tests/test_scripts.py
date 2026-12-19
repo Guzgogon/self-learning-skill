@@ -66,6 +66,7 @@ release_list = load_script("release_list")
 health_report = load_script("health_report")
 skill_archive = load_script("skill_archive")
 skill_restore = load_script("skill_restore")
+archive_list = load_script("archive_list")
 
 
 def run_quiet(func, *args):
@@ -6528,6 +6529,169 @@ class SkillRestoreTests(unittest.TestCase):
         entries = self.ledger_entries()
         self.assertEqual([entry["id"] for entry in entries], [1, 2])
         self.assertEqual(entries[1]["target"], "lama")
+
+
+class ArchiveListTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = self.tmp.name
+        self.archive = os.path.join(self.root, "arsip")
+        self.ledger_file = os.path.join(self.root, "ledger.jsonl")
+        os.makedirs(self.archive)
+
+    def write_skill(self, name):
+        skill_dir = os.path.join(self.archive, name)
+        os.makedirs(skill_dir, exist_ok=True)
+        with open(os.path.join(skill_dir, "SKILL.md"), "w", encoding="utf-8") as fh:
+            fh.write(
+                "---\nname: %s\ndescription: Skill contoh.\n---\n\n# %s\n" % (
+                    name, name.title(),
+                )
+            )
+        return skill_dir
+
+    def write_ledger(self, entries):
+        with open(self.ledger_file, "w", encoding="utf-8") as fh:
+            for entry in entries:
+                fh.write(json.dumps(entry) + "\n")
+
+    def run_list(self, *extra):
+        return run_quiet(archive_list.main, [self.archive] + list(extra))
+
+    def run_list_err(self, *extra):
+        err = io.StringIO()
+        with redirect_stdout(io.StringIO()), redirect_stderr(err):
+            code = archive_list.main([self.archive] + list(extra))
+        return code, err.getvalue()
+
+    def read(self, path):
+        with open(path, encoding="utf-8") as fh:
+            return fh.read()
+
+    # --- daftar urut nama + alasan dari entri ledger terakhir ---
+
+    def test_lists_archived_skills_with_latest_reason(self):
+        skill_dir = self.write_skill("baca-pdf")
+        self.write_skill("kompres-pdf")
+        os.makedirs(os.path.join(self.archive, "catatan"))
+        with open(os.path.join(self.archive, "README.md"), "w", encoding="utf-8") as fh:
+            fh.write("bukan Skill\n")
+        skill_before = self.read(os.path.join(skill_dir, "SKILL.md"))
+        listing_before = sorted(os.listdir(self.archive))
+
+        self.write_ledger([
+            {"date": "2026-12-18", "target": "baca-pdf",
+             "gap": "arsip Skill baca-pdf: alasan lama", "note": "alasan lama"},
+            {"date": "2026-12-19", "target": "baca-pdf",
+             "gap": "arsip Skill baca-pdf: sudah usang", "note": "sudah usang"},
+            {"date": "2026-12-18", "target": "skill-lain", "note": "tidak terkait"},
+        ])
+
+        code, out = self.run_list("--file", self.ledger_file)
+        self.assertEqual(code, 0)
+        self.assertIn("== Daftar arsip %s (2 Skill)" % self.archive, out)
+        self.assertIn("   baca-pdf  2026-12-19 — sudah usang", out)
+        self.assertIn("   kompres-pdf  belum tercatat", out)
+        self.assertIn("   Skill: 2 | tercatat: 1 | belum tercatat: 1", out)
+        self.assertLess(out.index("baca-pdf"), out.index("kompres-pdf"))
+        self.assertNotIn("tidak terkait", out)
+
+        # skrip hanya membaca
+        self.assertEqual(sorted(os.listdir(self.archive)), listing_before)
+        self.assertEqual(self.read(os.path.join(skill_dir, "SKILL.md")), skill_before)
+
+    # --- entri terbaru yang dipilih ---
+
+    def test_newest_entry_wins(self):
+        self.write_skill("lama")
+        self.write_ledger([
+            {"date": "2026-12-19", "target": "lama", "note": "pertama"},
+            {"date": "2026-12-19", "target": "lama", "note": "kedua"},
+        ])
+        code, out = self.run_list("--file", self.ledger_file)
+        self.assertEqual(code, 0)
+        self.assertIn("   lama  2026-12-19 — kedua", out)
+        self.assertNotIn("pertama", out)
+
+        self.write_ledger([
+            {"date": "2026-12-20", "target": "lama", "note": "lebih baru"},
+            {"date": "2026-12-19", "target": "lama", "note": "lebih lama"},
+        ])
+        code, out = self.run_list("--file", self.ledger_file)
+        self.assertEqual(code, 0)
+        self.assertIn("   lama  2026-12-20 — lebih baru", out)
+        self.assertNotIn("lebih lama", out)
+
+        self.write_ledger([{"target": "lama", "note": "tanpa tanggal"}])
+        code, out = self.run_list("--file", self.ledger_file)
+        self.assertEqual(code, 0)
+        self.assertIn("   lama  belum tercatat", out)
+        self.assertIn("   Skill: 1 | tercatat: 0 | belum tercatat: 1", out)
+
+    # --- alasan kosong jatuh ke gap ---
+
+    def test_empty_reason_falls_back_to_gap(self):
+        self.write_skill("lama")
+        self.write_ledger([
+            {"date": "2026-12-18", "target": "lama",
+             "gap": "arsip Skill lama: duplikat", "note": ""},
+        ])
+        code, out = self.run_list("--file", self.ledger_file)
+        self.assertEqual(code, 0)
+        self.assertIn("   lama  2026-12-18 — arsip Skill lama: duplikat", out)
+
+        self.write_ledger([
+            {"date": "2026-12-18", "target": "lama", "gap": "", "note": ""},
+        ])
+        code, out = self.run_list("--file", self.ledger_file)
+        self.assertEqual(code, 0)
+        self.assertIn("   lama  2026-12-18 — (tanpa alasan)", out)
+
+    # --- arsip kosong dan direktori arsip salah ---
+
+    def test_empty_and_bad_archive_directories(self):
+        code, out = self.run_list("--file", self.ledger_file)
+        self.assertEqual(code, 0)
+        self.assertIn("== Daftar arsip %s (0 Skill)" % self.archive, out)
+        self.assertIn("   tidak ada direktori Skill di arsip ini", out)
+        self.assertNotIn("Ringkasan", out)
+
+        missing = os.path.join(self.root, "arsip-tidak-ada")
+        err = io.StringIO()
+        with redirect_stdout(io.StringIO()), redirect_stderr(err):
+            code = archive_list.main([missing])
+        self.assertEqual(code, 2)
+        self.assertIn("direktori arsip tidak ada", err.getvalue())
+
+        not_dir = os.path.join(self.root, "arsip.md")
+        with open(not_dir, "w", encoding="utf-8") as fh:
+            fh.write("bukan direktori\n")
+        err = io.StringIO()
+        with redirect_stdout(io.StringIO()), redirect_stderr(err):
+            code = archive_list.main([not_dir])
+        self.assertEqual(code, 2)
+        self.assertIn("bukan direktori", err.getvalue())
+
+    # --- tanpa ledger: semua belum tercatat, urut nama ---
+
+    def test_without_ledger_entries_all_unrecorded(self):
+        self.write_skill("kompres-pdf")
+        skill_dir = self.write_skill("baca-pdf")
+        self.write_skill("olah-gambar")
+        skill_before = self.read(os.path.join(skill_dir, "SKILL.md"))
+
+        missing_ledger = os.path.join(self.root, "ledger-tidak-ada.jsonl")
+        code, out = self.run_list("--file", missing_ledger)
+        self.assertEqual(code, 0)
+        self.assertIn("== Daftar arsip %s (3 Skill)" % self.archive, out)
+        self.assertIn("   baca-pdf  belum tercatat", out)
+        self.assertIn("   kompres-pdf  belum tercatat", out)
+        self.assertIn("   olah-gambar  belum tercatat", out)
+        self.assertLess(out.index("baca-pdf"), out.index("kompres-pdf"))
+        self.assertLess(out.index("kompres-pdf"), out.index("olah-gambar"))
+        self.assertIn("   Skill: 3 | tercatat: 0 | belum tercatat: 3", out)
+        self.assertEqual(self.read(os.path.join(skill_dir, "SKILL.md")), skill_before)
 
 
 if __name__ == "__main__":
