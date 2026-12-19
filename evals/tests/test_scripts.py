@@ -8286,9 +8286,10 @@ class LedgerWindowTests(unittest.TestCase):
         code, out = self.run_window("--to", "2026-11-30")
         self.assertEqual(code, 0)
         self.assertIn("(sampai 2026-11-30)", out)
+        self.assertIn("2026-01-15", out)
         self.assertIn("2026-11-05", out)
         self.assertNotIn("2026-12-02", out)
-        self.assertIn("catatan: 1", out)
+        self.assertIn("catatan: 2", out)
 
         code, out = self.run_window()
         self.assertEqual(code, 0)
