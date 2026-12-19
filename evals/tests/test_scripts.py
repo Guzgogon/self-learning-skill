@@ -5271,8 +5271,8 @@ class CiCheckTests(unittest.TestCase):
             "%s\n"
             "## Bagian lain\n"
             % (
-                ci_check.catalog_insert.START_MARKER,
-                ci_check.catalog_insert.END_MARKER,
+                catalog_insert.START_MARKER,
+                catalog_insert.END_MARKER,
             )
         )
 
