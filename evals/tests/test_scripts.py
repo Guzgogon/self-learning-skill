@@ -1776,6 +1776,78 @@ class ProgressTests(unittest.TestCase):
         self.assertIn("bisa dibaca", out)
         self.assertIn("Ringkasan: 1 catatan di 1 bulan", out)
 
+    # --- --out menulis rekap Markdown ---
+
+    def test_out_writes_markdown_and_keeps_stdout(self):
+        self.add("pakai SDK X", "skill", "2026-11-05",
+                 target="pakai-sdk-x", confidence="B", source="docs")
+        self.add("versi Python proyek", "memory", "2026-11-20",
+                 target="env:python", confidence="C")
+        self.add("endpoint ekspor berubah", "patch", "2026-12-02",
+                 target="pakai-sdk-x", confidence="A", source="probe")
+        self.add("membaca PDF hasil scan", "skill", "2026-12-10",
+                 target="baca-pdf-scan", confidence="B", source="docs")
+
+        code, plain = self.run_progress()
+        self.assertEqual(code, 0)
+
+        target = os.path.join(self.tmp.name, "laporan", "dalam", "kemajuan.md")
+        code, out = self.run_progress("--out", target)
+        self.assertEqual(code, 0)
+        self.assertEqual(out, plain)
+
+        self.assertTrue(os.path.isfile(target))
+        with open(target, encoding="utf-8") as fh:
+            text = fh.read()
+        self.assertTrue(text.startswith("# Laporan Kemajuan Belajar\n"))
+        self.assertIn("Ledger: %s" % self.path, text)
+        self.assertLess(text.index("## 2026-11 (2 catatan)"), text.index("## 2026-12 (2 catatan)"))
+
+        november = text.split("## 2026-11")[1].split("## 2026-12")[0]
+        self.assertIn("- celah yang dipelajari:", november)
+        self.assertIn("  - pakai SDK X  [skill -> pakai-sdk-x]", november)
+        self.assertIn("- keputusan: skill=1 | patch=0 | memory=1 | none=0", november)
+        self.assertIn("- keyakinan: A=0 | B=1 | C=1 | U=0", november)
+        self.assertIn("- Skill yang targetnya berubah: -", november)
+
+        december = text.split("## 2026-12")[1].split("## Ringkasan")[0]
+        self.assertIn("  - endpoint ekspor berubah  [patch -> pakai-sdk-x]", december)
+        self.assertIn("- keputusan: skill=1 | patch=1 | memory=0 | none=0", december)
+        self.assertIn("- keyakinan: A=1 | B=1 | C=0 | U=0", december)
+        self.assertIn("- Skill yang targetnya berubah: pakai-sdk-x", december)
+
+        self.assertIn("## Ringkasan", text)
+        self.assertIn("catatan: 4 | bulan: 2", text)
+
+    def test_out_with_month_filter(self):
+        self.add("pakai SDK X", "skill", "2026-11-05",
+                 target="pakai-sdk-x", confidence="B", source="docs")
+        self.add("membaca PDF", "skill", "2026-12-05",
+                 target="baca-pdf", confidence="B", source="docs")
+
+        target = os.path.join(self.tmp.name, "satu-bulan.md")
+        code, out = self.run_progress("--month", "2026-12", "--out", target)
+        self.assertEqual(code, 0)
+        self.assertIn("== 2026-12 (1 catatan)", out)
+        with open(target, encoding="utf-8") as fh:
+            text = fh.read()
+        self.assertIn("## 2026-12 (1 catatan)", text)
+        self.assertNotIn("2026-11", text)
+        self.assertIn("catatan: 1 | bulan: 1", text)
+
+    def test_out_write_failure_returns_1(self):
+        self.add("pakai SDK X", "skill", "2026-11-05",
+                 target="pakai-sdk-x", confidence="B", source="docs")
+        directory = os.path.join(self.tmp.name, "tujuan-adalah-direktori")
+        os.makedirs(directory)
+        err = io.StringIO()
+        out = io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            code = progress.main(["--file", self.path, "--out", directory])
+        self.assertEqual(code, 1)
+        self.assertIn("ERROR gagal menulis", err.getvalue())
+        self.assertIn("== 2026-11", out.getvalue())
+
 
 class SourceAuditTests(unittest.TestCase):
     def setUp(self):

@@ -3,6 +3,7 @@
 
 Pemakaian:
     python scripts/progress.py [--file LEDGER] [--month YYYY-MM]
+                               [--out BERKAS.md]
 
 Untuk setiap bulan di ledger, mencetak:
   - celah yang dipelajari bulan itu, beserta keputusan dan targetnya
@@ -11,7 +12,13 @@ Untuk setiap bulan di ledger, mencetak:
   - Skill yang targetnya berubah: target Skill dengan decision patch, atau
     target Skill yang sudah punya catatan sejak bulan sebelumnya
 
-Tanpa --month, semua bulan dicetak urut dari terlama. Hanya stdlib; Python 3.8+.
+Tanpa --month, semua bulan dicetak urut dari terlama.
+
+Dengan --out, rekap yang sama ditulis sebagai berkas Markdown (judul, satu
+bagian `## <bulan>` per bulan, dan bagian `## Ringkasan`); direktori induknya
+dibuat bila belum ada. Keluaran stdout tetap sama, baik dengan maupun tanpa
+--out. Ledger hanya dibaca; tidak ada yang diubah. Berkas tujuan yang gagal
+ditulis digagalkan dengan kode keluar 1. Hanya stdlib; Python 3.8+.
 """
 
 import argparse
@@ -132,6 +139,59 @@ def print_report(report):
     print("")
 
 
+def month_section(report):
+    """Bagian Markdown untuk satu bulan."""
+    entries = report["entries"]
+    lines = ["## %s (%d catatan)" % (report["month"], len(entries)), ""]
+    lines.append("- celah yang dipelajari:")
+    for entry in entries:
+        gap = " ".join(str(entry.get("gap") or "-").split())
+        decision = entry.get("decision", "?")
+        target = entry.get("target") or "-"
+        lines.append("  - %s  [%s -> %s]" % (gap, decision, target))
+    lines.append(
+        "- keputusan: %s"
+        % " | ".join("%s=%d" % pair for pair in tally(entries, "decision", DECISIONS))
+    )
+    lines.append(
+        "- keyakinan: %s"
+        % " | ".join("%s=%d" % pair for pair in tally(entries, "confidence", CONFIDENCE))
+    )
+    changed = report["changed"]
+    lines.append(
+        "- Skill yang targetnya berubah: %s"
+        % (", ".join(changed) if changed else "-")
+    )
+    lines.append("")
+    return lines
+
+
+def render_markdown(path, reports):
+    """Teks Markdown rekap kemajuan bulanan, sama dengan laporan stdout."""
+    lines = ["# Laporan Kemajuan Belajar", "", "Ledger: %s" % path, ""]
+    for report in reports:
+        lines += month_section(report)
+    shown = sum(len(report["entries"]) for report in reports)
+    lines += [
+        "## Ringkasan",
+        "",
+        "catatan: %d | bulan: %d" % (shown, len(reports)),
+    ]
+    return "\n".join(lines) + "\n"
+
+
+def write_markdown(target, text):
+    try:
+        parent = os.path.dirname(os.path.abspath(target))
+        os.makedirs(parent, exist_ok=True)
+        with open(target, "w", encoding="utf-8") as fh:
+            fh.write(text)
+    except OSError as exc:
+        print("ERROR gagal menulis %s: %s" % (target, exc), file=sys.stderr)
+        return False
+    return True
+
+
 def cmd_progress(args):
     path = args.file or ledger.default_path()
     entries = ledger.read_entries(path)
@@ -153,6 +213,11 @@ def cmd_progress(args):
         print_report(report)
     shown = sum(len(report["entries"]) for report in reports)
     print("Ringkasan: %d catatan di %d bulan" % (shown, len(reports)))
+
+    if args.out:
+        text = render_markdown(path, reports)
+        if not write_markdown(args.out, text):
+            return 1
     return 0
 
 
@@ -162,6 +227,10 @@ def build_parser():
     )
     parser.add_argument("--file", help="lokasi ledger (default: .learning/ledger.jsonl)")
     parser.add_argument("--month", help="hanya cetak satu bulan, format YYYY-MM")
+    parser.add_argument(
+        "--out",
+        help="tulis rekap Markdown ke berkas ini (direktori induk dibuat bila belum ada)",
+    )
     return parser
 
 
