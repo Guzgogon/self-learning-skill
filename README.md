@@ -99,10 +99,11 @@ self-learning/
 │   ├── release_publish.py      # potong rilis lalu perbarui blok katalog
 │   ├── ci_fix.py               # perbaiki tautan rusak lalu perbarui katalog
 │   ├── skill_copy.py           # salin satu Skill ke pustaka lain setelah izin user
-│   └── progress_target.py      # riwayat catatan per target Skill dari ledger
+│   ├── progress_target.py      # riwayat catatan per target Skill dari ledger
+│   └── ledger_orphans.py       # target di ledger yang tidak punya Skill di pustaka
 └── evals/
     ├── evals.json              # evaluasi untuk Skill ini sendiri
-    └── tests/test_scripts.py   # unit test untuk empat puluh tiga skrip
+    └── tests/test_scripts.py   # unit test untuk empat puluh empat skrip
 
 .github/workflows/test.yml      # jalankan validator + unit test di CI
 
@@ -187,6 +188,7 @@ Kalau agent Anda bukan Claude Code tapi memakai format Agent Skills (API `contai
 | Pulihkan Skill dari potret | `python scripts/skill_history.py restore <dir-skill> <id>` |
 | Lihat rekap kemajuan bulan ini | `python scripts/progress.py --month 2026-12` |
 | Lihat riwayat catatan per target Skill | `python scripts/progress_target.py --target baca-pdf` |
+| Cari target ledger yang tidak ada di pustaka | `python scripts/ledger_orphans.py ~/.claude/skills` |
 | Audit sumber Skill yang kedaluwarsa | `python scripts/source_audit.py ~/.claude/skills` |
 | Gabungkan dua Skill yang tumpang tindih | `python scripts/skill_merge.py <skill-a> <skill-b> --name <nama-baru>` |
 | Uji pemilihan Skill dari deskripsi | `python scripts/selection_eval.py ~/.claude/skills` |

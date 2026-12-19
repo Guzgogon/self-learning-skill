@@ -73,6 +73,7 @@ release_publish = load_script("release_publish")
 ci_fix = load_script("ci_fix")
 skill_copy = load_script("skill_copy")
 progress_target = load_script("progress_target")
+ledger_orphans = load_script("ledger_orphans")
 
 
 def run_quiet(func, *args):
@@ -8030,6 +8031,177 @@ class ProgressTargetTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("ERROR gagal menulis", err.getvalue())
         self.assertIn("== Riwayat target", out.getvalue())
+
+
+class LedgerOrphansTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = self.tmp.name
+        self.library = os.path.join(self.root, "skills")
+        os.makedirs(self.library)
+        self.path = os.path.join(self.root, "ledger.jsonl")
+
+    def write_skill(self, name):
+        skill_dir = os.path.join(self.library, name)
+        os.makedirs(skill_dir, exist_ok=True)
+        with open(os.path.join(skill_dir, "SKILL.md"), "w", encoding="utf-8") as fh:
+            fh.write("---\nname: %s\ndescription: Mengolah X. Gunakan saat X.\n---\n" % name)
+
+    def add(self, gap, decision, date, target, confidence="C", source=None):
+        argv = [
+            "--file", self.path, "add", "--gap", gap, "--decision", decision,
+            "--date", date, "--confidence", confidence, "--target", target,
+        ]
+        if source:
+            argv += ["--source", source]
+        code, _ = run_quiet(ledger.main, argv)
+        self.assertEqual(code, 0, "gagal menambah catatan uji: %s" % gap)
+
+    def run_orphans(self, *extra):
+        return run_quiet(ledger_orphans.main, [self.library] + list(extra))
+
+    def run_orphans_err(self, library=None, ledger_path=None):
+        err = io.StringIO()
+        argv = ["--file", ledger_path or self.path]
+        with redirect_stdout(io.StringIO()), redirect_stderr(err):
+            code = ledger_orphans.main([library or self.library] + argv)
+        return code, err.getvalue()
+
+    # --- target tanpa Skill, urut nama, jumlah catatan dan tanggal terakhir ---
+
+    def test_orphans_sorted_with_counts_and_last_date(self):
+        self.write_skill("baca-pdf")
+        self.add("pakai SDK lama", "skill", "2026-11-05",
+                 target="pakai-sdk-lama", confidence="B", source="docs")
+        self.add("pakai SDK lama lagi", "patch", "2026-12-02",
+                 target="pakai-sdk-lama", confidence="A", source="probe")
+        self.add("skill hilang", "skill", "2026-12-10",
+                 target="skill-hilang", confidence="C")
+        self.add("pakai SDK sekarang", "skill", "2026-12-11",
+                 target="baca-pdf", confidence="B", source="docs")
+
+        code, out = self.run_orphans()
+        self.assertEqual(code, 0)
+        self.assertIn("== Target tanpa Skill %s (2 target)" % self.library, out)
+        self.assertLess(out.index("pakai-sdk-lama"), out.index("skill-hilang"))
+        self.assertIn(
+            "   pakai-sdk-lama  2 catatan  tanggal terakhir: 2026-12-02", out
+        )
+        self.assertIn(
+            "   skill-hilang  1 catatan  tanggal terakhir: 2026-12-10", out
+        )
+        self.assertNotIn("baca-pdf", out)
+        self.assertIn(
+            "   target: 3 | di pustaka: 1 | tanpa Skill: 2 | kunci memori: 0", out
+        )
+
+    def test_directory_without_skill_md_counts_as_orphan(self):
+        os.makedirs(os.path.join(self.library, "tanpa-skill-md"))
+        self.add("skill tanpa SKILL.md", "skill", "2026-12-01",
+                 target="tanpa-skill-md", confidence="C")
+        code, out = self.run_orphans()
+        self.assertEqual(code, 0)
+        self.assertIn(
+            "   tanpa-skill-md  1 catatan  tanggal terakhir: 2026-12-01", out
+        )
+        self.assertIn(
+            "   target: 1 | di pustaka: 0 | tanpa Skill: 1 | kunci memori: 0", out
+        )
+
+    def test_entry_without_date_shows_tanpa_tanggal(self):
+        self.add("tanpa tanggal", "skill", "2026-12-01",
+                 target="skill-hilang", confidence="C")
+        with open(self.path, "w", encoding="utf-8") as fh:
+            fh.write(
+                '{"id": 1, "gap": "tanpa tanggal", "decision": "skill", '
+                '"target": "skill-hilang", "confidence": "C"}\n'
+            )
+        code, out = self.run_orphans()
+        self.assertEqual(code, 0)
+        self.assertIn(
+            "   skill-hilang  1 catatan  tanggal terakhir: %s" % ledger_orphans.NO_DATE,
+            out,
+        )
+
+    # --- kunci memori dilewati dan dilaporkan terpisah ---
+
+    def test_memory_keys_skipped_and_reported_separately(self):
+        self.add("versi Python proyek", "memory", "2026-11-20",
+                 target="env:python", confidence="C")
+        self.add("versi Python proyek lagi", "memory", "2026-12-05",
+                 target="env:python", confidence="C")
+        self.add("skill hilang", "skill", "2026-12-10",
+                 target="skill-hilang", confidence="C")
+
+        code, out = self.run_orphans()
+        self.assertEqual(code, 0)
+        self.assertIn("== Target tanpa Skill %s (1 target)" % self.library, out)
+        orphan_part = out.split("== Kunci memori")[0]
+        self.assertIn("skill-hilang", orphan_part)
+        self.assertNotIn("env:python", orphan_part)
+
+        self.assertIn("== Kunci memori (dilewati, 1)", out)
+        memory_part = out.split("== Kunci memori")[1].split("== Ringkasan")[0]
+        self.assertIn("   env:python  2 catatan", memory_part)
+        self.assertNotIn("skill-hilang", memory_part)
+        self.assertIn(
+            "   target: 2 | di pustaka: 0 | tanpa Skill: 1 | kunci memori: 1", out
+        )
+
+    def test_no_orphans(self):
+        self.write_skill("baca-pdf")
+        self.add("pakai SDK", "skill", "2026-12-11",
+                 target="baca-pdf", confidence="B", source="docs")
+        code, out = self.run_orphans()
+        self.assertEqual(code, 0)
+        self.assertIn("== Target tanpa Skill %s (0 target)" % self.library, out)
+        self.assertIn("   tidak ada target tanpa Skill di ledger", out)
+        self.assertNotIn("== Kunci memori", out)
+        self.assertIn(
+            "   target: 1 | di pustaka: 1 | tanpa Skill: 0 | kunci memori: 0", out
+        )
+
+    # --- masukan tidak sah ---
+
+    def test_missing_or_invalid_ledger_and_library(self):
+        missing = os.path.join(self.root, "tidak-ada.jsonl")
+        code, err = self.run_orphans_err(ledger_path=missing)
+        self.assertEqual(code, 2)
+        self.assertIn("ERROR ledger tidak ditemukan", err)
+        self.assertIn(missing, err)
+
+        code, err = self.run_orphans_err(
+            library=os.path.join(self.root, "pustaka-tidak-ada")
+        )
+        self.assertEqual(code, 2)
+        self.assertIn("ERROR direktori pustaka tidak ada", err)
+
+        file_library = os.path.join(self.root, "bukan-direktori")
+        with open(file_library, "w", encoding="utf-8") as fh:
+            fh.write("x\n")
+        code, err = self.run_orphans_err(library=file_library)
+        self.assertEqual(code, 2)
+        self.assertIn("ERROR bukan direktori", err)
+
+    def test_script_only_reads_files(self):
+        self.write_skill("baca-pdf")
+        self.add("skill hilang", "skill", "2026-12-10",
+                 target="skill-hilang", confidence="C")
+        with open(self.path, encoding="utf-8") as fh:
+            ledger_before = fh.read()
+        skill_md = os.path.join(self.library, "baca-pdf", "SKILL.md")
+        with open(skill_md, encoding="utf-8") as fh:
+            skill_before = fh.read()
+        listing_before = sorted(os.listdir(self.library))
+
+        code, _ = self.run_orphans()
+        self.assertEqual(code, 0)
+        with open(self.path, encoding="utf-8") as fh:
+            self.assertEqual(fh.read(), ledger_before)
+        with open(skill_md, encoding="utf-8") as fh:
+            self.assertEqual(fh.read(), skill_before)
+        self.assertEqual(sorted(os.listdir(self.library)), listing_before)
 
 
 if __name__ == "__main__":
