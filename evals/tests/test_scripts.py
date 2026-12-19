@@ -5972,7 +5972,7 @@ class HealthReportTests(unittest.TestCase):
             "--file", self.ledger_file, "--max-age", "30"
         )
         self.assertEqual(code, 0)
-        self.assertIn("sumber kedaluwarsa", out)
+        self.assertIn("kedaluwarsa (60 hari)", out)
         self.assertNotIn("- [OK] tidak ada temuan", out)
 
         code, out = self.run_report(
@@ -5980,7 +5980,7 @@ class HealthReportTests(unittest.TestCase):
         )
         self.assertEqual(code, 0)
         self.assertIn("catatan lama", out)
-        self.assertNotIn("sumber kedaluwarsa", out)
+        self.assertNotIn("kedaluwarsa", out)
 
         code, err = self.run_report_err("--file", self.ledger_file, "--months", "-1")
         self.assertEqual(code, 2)
