@@ -7947,6 +7947,90 @@ class ProgressTargetTests(unittest.TestCase):
         self.assertIn("tanggal terakhir: %s" % progress_target.NO_DATE, out)
         self.assertIn("keputusan terakhir: skill", out)
 
+    # --- --out menulis laporan Markdown ---
+
+    def test_out_writes_markdown_and_keeps_stdout(self):
+        self.add("pakai SDK X", "skill", "2026-11-05",
+                 target="pakai-sdk-x", confidence="B", source="docs")
+        self.add("endpoint ekspor berubah", "patch", "2026-12-02",
+                 target="pakai-sdk-x", confidence="A", source="probe")
+        self.add("membaca PDF hasil scan", "skill", "2026-12-10",
+                 target="baca-pdf-scan", confidence="C")
+
+        code, plain = self.run_target()
+        self.assertEqual(code, 0)
+
+        target = os.path.join(self.tmp.name, "laporan", "dalam", "riwayat.md")
+        code, out = self.run_target("--out", target)
+        self.assertEqual(code, 0)
+        self.assertEqual(out, plain)
+
+        self.assertTrue(os.path.isfile(target))
+        with open(target, encoding="utf-8") as fh:
+            text = fh.read()
+        self.assertTrue(text.startswith("# Riwayat Target Skill\n"))
+        self.assertIn("Ledger: %s (2 target)" % self.path, text)
+        self.assertLess(text.index("## baca-pdf-scan"), text.index("## pakai-sdk-x"))
+
+        sdk = text.split("## pakai-sdk-x")[1].split("## Ringkasan")[0]
+        self.assertIn("- catatan: 2", sdk)
+        self.assertIn("- tanggal terakhir: 2026-12-02", sdk)
+        self.assertIn("- keputusan terakhir: patch", sdk)
+        self.assertIn("- keyakinan: A=1 | B=1 | C=0 | U=0", sdk)
+
+        pdf = text.split("## baca-pdf-scan")[1].split("## pakai-sdk-x")[0]
+        self.assertIn("- catatan: 1", pdf)
+        self.assertIn("- tanggal terakhir: 2026-12-10", pdf)
+        self.assertIn("- keputusan terakhir: skill", pdf)
+        self.assertIn("- keyakinan: A=0 | B=0 | C=1 | U=0", pdf)
+
+        self.assertIn(
+            "## Ringkasan\n\ntarget: 2 | tercatat: 2 | belum tercatat: 0\n", text
+        )
+
+    def test_out_with_target_filter_and_belum_tercatat(self):
+        self.add("pakai SDK X", "skill", "2026-11-05",
+                 target="pakai-sdk-x", confidence="B", source="docs")
+
+        target = os.path.join(self.tmp.name, "satu.md")
+        code, out = self.run_target("--target", "pakai-sdk-x", "--out", target)
+        self.assertEqual(code, 0)
+        self.assertTrue(os.path.isfile(target))
+        with open(target, encoding="utf-8") as fh:
+            text = fh.read()
+        self.assertIn("Ledger: %s (1 target)" % self.path, text)
+        self.assertIn("## pakai-sdk-x", text)
+        self.assertIn("- catatan: 1", text)
+        self.assertIn(
+            "target: 1 | tercatat: 1 | belum tercatat: 0", text
+        )
+
+        missing = os.path.join(self.tmp.name, "kosong.md")
+        code, out = self.run_target("--target", "tidak-tercatat", "--out", missing)
+        self.assertEqual(code, 0)
+        with open(missing, encoding="utf-8") as fh:
+            text = fh.read()
+        self.assertIn("## tidak-tercatat", text)
+        self.assertIn("- belum tercatat", text)
+        self.assertIn(
+            "target: 1 | tercatat: 0 | belum tercatat: 1", text
+        )
+
+    def test_out_write_failure_returns_1(self):
+        self.add("pakai SDK X", "skill", "2026-11-05",
+                 target="pakai-sdk-x", confidence="B", source="docs")
+        directory = os.path.join(self.tmp.name, "tujuan-adalah-direktori")
+        os.makedirs(directory)
+        err = io.StringIO()
+        out = io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            code = progress_target.main(
+                ["--file", self.path, "--out", directory]
+            )
+        self.assertEqual(code, 1)
+        self.assertIn("ERROR gagal menulis", err.getvalue())
+        self.assertIn("== Riwayat target", out.getvalue())
+
 
 if __name__ == "__main__":
     unittest.main()

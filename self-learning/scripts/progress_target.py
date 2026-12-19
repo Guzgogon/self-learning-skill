@@ -3,6 +3,7 @@
 
 Pemakaian:
     python scripts/progress_target.py [--file LEDGER] [--target NAMA]
+                                     [--out BERKAS.md]
 
 Untuk setiap target di ledger, urut nama, mencetak:
   - jumlah catatan
@@ -14,8 +15,12 @@ Catatan tanpa target dikelompokkan sebagai `(tanpa target)`. Dengan --target,
 hanya target itu yang dicetak, atau `belum tercatat` bila target tidak punya
 catatan di ledger.
 
-Skrip hanya membaca; tidak ada berkas yang ditulis atau diubah. Ledger yang
-tidak ada digagalkan dengan kode keluar 2. Hanya stdlib; Python 3.8+.
+Dengan --out, laporan yang sama ditulis sebagai berkas Markdown (judul, satu
+bagian `## <nama>` per target, dan bagian `## Ringkasan`); direktori induknya
+dibuat bila belum ada. Keluaran stdout tetap sama, baik dengan maupun tanpa
+--out. Ledger hanya dibaca; tidak ada yang diubah. Ledger yang tidak ada
+digagalkan dengan kode keluar 2, berkas tujuan yang gagal ditulis kode keluar 1.
+Hanya stdlib; Python 3.8+.
 """
 
 import argparse
@@ -126,6 +131,61 @@ def print_report(name, entries):
     print("")
 
 
+def target_section(name, entries):
+    """Bagian Markdown untuk satu target."""
+    last = entries[-1]
+    return [
+        "## %s" % name,
+        "",
+        "- catatan: %d" % len(entries),
+        "- tanggal terakhir: %s" % shown_date(last),
+        "- keputusan terakhir: %s" % (last.get("decision") or "?"),
+        "- keyakinan: %s"
+        % " | ".join("%s=%d" % pair for pair in tally(entries, "confidence", CONFIDENCE)),
+        "",
+    ]
+
+
+def render_markdown(path, history, wanted):
+    """Teks Markdown laporan riwayat per target, sama dengan laporan stdout."""
+    lines = ["# Riwayat Target Skill", ""]
+    if wanted:
+        match = [items for name, items in history if name == wanted]
+        lines += ["Ledger: %s (1 target)" % path, ""]
+        if match:
+            lines += target_section(wanted, match[0])
+        else:
+            lines += ["## %s" % wanted, "", "- belum tercatat", ""]
+        lines += ["## Ringkasan", ""]
+        lines.append(
+            "target: 1 | tercatat: %d | belum tercatat: %d"
+            % (1 if match else 0, 0 if match else 1)
+        )
+        return "\n".join(lines) + "\n"
+
+    lines += ["Ledger: %s (%d target)" % (path, len(history)), ""]
+    for name, items in history:
+        lines += target_section(name, items)
+    lines += ["## Ringkasan", ""]
+    lines.append(
+        "target: %d | tercatat: %d | belum tercatat: 0"
+        % (len(history), len(history))
+    )
+    return "\n".join(lines) + "\n"
+
+
+def write_markdown(target, text):
+    try:
+        parent = os.path.dirname(os.path.abspath(target))
+        os.makedirs(parent, exist_ok=True)
+        with open(target, "w", encoding="utf-8") as fh:
+            fh.write(text)
+    except OSError as exc:
+        print("ERROR gagal menulis %s: %s" % (target, exc), file=sys.stderr)
+        return False
+    return True
+
+
 def cmd_target(args):
     path = args.file or ledger.default_path()
     if not os.path.isfile(path):
@@ -152,16 +212,20 @@ def cmd_target(args):
             "   target: 1 | tercatat: %d | belum tercatat: %d"
             % (1 if match else 0, 0 if match else 1)
         )
-        return 0
+    else:
+        print("== Riwayat target %s (%d target)" % (path, len(history)))
+        for name, items in history:
+            print_report(name, items)
+        print("== Ringkasan")
+        print(
+            "   target: %d | tercatat: %d | belum tercatat: 0"
+            % (len(history), len(history))
+        )
 
-    print("== Riwayat target %s (%d target)" % (path, len(history)))
-    for name, items in history:
-        print_report(name, items)
-    print("== Ringkasan")
-    print(
-        "   target: %d | tercatat: %d | belum tercatat: 0"
-        % (len(history), len(history))
-    )
+    if args.out:
+        text = render_markdown(path, history, wanted)
+        if not write_markdown(args.out, text):
+            return 1
     return 0
 
 
@@ -174,6 +238,10 @@ def build_parser():
     )
     parser.add_argument(
         "--target", help="hanya cetak riwayat satu target Skill"
+    )
+    parser.add_argument(
+        "--out",
+        help="tulis laporan Markdown ke berkas ini (direktori induk dibuat bila belum ada)",
     )
     return parser
 
