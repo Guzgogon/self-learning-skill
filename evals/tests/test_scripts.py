@@ -80,6 +80,7 @@ ledger_search = load_script("ledger_search")
 ledger_edit = load_script("ledger_edit")
 ledger_delete = load_script("ledger_delete")
 ledger_export = load_script("ledger_export")
+ledger_lint = load_script("ledger_lint")
 
 
 def run_quiet(func, *args):
@@ -9317,6 +9318,136 @@ class LedgerExportTests(unittest.TestCase):
         code, out = self.run_export()
         self.assertEqual(code, 0)
         self.assertIn("Ledger: %s (2 catatan)" % self.path, out)
+
+
+class LedgerLintTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.path = os.path.join(self.tmp.name, "ledger.jsonl")
+
+    def write_entries(self, entries):
+        with open(self.path, "w", encoding="utf-8") as fh:
+            for entry in entries:
+                fh.write(json.dumps(entry) + "\n")
+
+    def entry(self, id_, gap="pakai SDK X", decision="skill",
+              target="pakai-sdk-x", date="2026-12-05", confidence="B",
+              note=""):
+        return {
+            "v": 1, "id": id_, "date": date, "gap": gap,
+            "decision": decision, "target": target, "confidence": confidence,
+            "sources": [], "note": note, "verified": date,
+        }
+
+    def run_lint(self, *extra):
+        return run_quiet(ledger_lint.main, ["--file", self.path] + list(extra))
+
+    def run_lint_err(self, *extra):
+        err = io.StringIO()
+        with redirect_stdout(io.StringIO()), redirect_stderr(err):
+            code = ledger_lint.main(["--file", self.path] + list(extra))
+        return code, err.getvalue()
+
+    # --- temuan per catatan urut id ---
+
+    def test_reports_findings_sorted_by_id(self):
+        self.write_entries([
+            self.entry(5, gap=""),
+            self.entry(2, target=""),
+            self.entry(3, confidence="Z"),
+            self.entry(1),
+            self.entry(1, gap="pakai SDK Y"),
+            self.entry(4, date="12/05/2026"),
+        ])
+        code, out = self.run_lint()
+        self.assertEqual(code, 0)
+        self.assertIn("== Periksa ledger %s (6 catatan)" % self.path, out)
+        self.assertLess(out.index("[1] id ganda"), out.index("[2] target kosong"))
+        self.assertLess(out.index("[2] target kosong"), out.index("[3] confidence"))
+        self.assertLess(out.index("[3] confidence"), out.index("[4] tanggal"))
+        self.assertLess(out.index("[4] tanggal"), out.index("[5] gap kosong"))
+
+        self.assertIn("   [1] id ganda (dengan [1])", out)
+        self.assertIn("   [2] target kosong untuk decision skill", out)
+        self.assertIn("   [3] confidence tidak sah: Z", out)
+        self.assertIn("   [4] tanggal tidak sah: 12/05/2026", out)
+        self.assertIn("   [5] gap kosong", out)
+        self.assertIn("   catatan: 6 | temuan: 5", out)
+
+    def test_invalid_decision_and_date_and_missing_fields(self):
+        self.write_entries([
+            self.entry(1, decision="hapus", target=""),
+            self.entry(2, decision="", confidence=""),
+            self.entry(3, date="2026-13-01"),
+            self.entry(4, date=""),
+            self.entry(5, decision="none", target="", gap="catatan",
+                       confidence="C"),
+        ])
+        code, out = self.run_lint()
+        self.assertEqual(code, 0)
+        self.assertIn("   [1] decision tidak sah: hapus", out)
+        self.assertNotIn("[1] target kosong", out)
+        self.assertIn("   [2] decision kosong", out)
+        self.assertIn("   [2] confidence kosong", out)
+        self.assertIn("   [3] tanggal tidak sah: 2026-13-01", out)
+        self.assertNotIn("[4]", out)
+        self.assertNotIn("[5]", out)
+        self.assertIn("   catatan: 5 | temuan: 4", out)
+
+    def test_valid_ledger_has_no_findings(self):
+        self.write_entries([
+            self.entry(1),
+            self.entry(2, decision="memory", target="env:python",
+                       confidence="C"),
+            self.entry(3, decision="none", target="", confidence="U",
+                       date=""),
+        ])
+        code, out = self.run_lint()
+        self.assertEqual(code, 0)
+        self.assertIn("   tidak ada temuan", out)
+        self.assertIn("   catatan: 3 | temuan: 0", out)
+
+    # --- ketahanan dan masukan tidak sah ---
+
+    def test_missing_ledger_fails(self):
+        missing = os.path.join(self.tmp.name, "tidak-ada.jsonl")
+        err = io.StringIO()
+        with redirect_stdout(io.StringIO()), redirect_stderr(err):
+            code = ledger_lint.main(["--file", missing])
+        self.assertEqual(code, 2)
+        self.assertIn("ERROR ledger tidak ditemukan", err.getvalue())
+        self.assertIn(missing, err.getvalue())
+
+    def test_corrupt_line_is_skipped_and_empty_ledger(self):
+        with open(self.path, "w", encoding="utf-8") as fh:
+            fh.write(json.dumps(self.entry(1)) + "\n")
+            fh.write("bukan json\n")
+            fh.write(json.dumps(self.entry(2, gap="")) + "\n")
+        code, err = self.run_lint_err()
+        self.assertEqual(code, 0)
+        self.assertIn("WARNING", err)
+
+        code, out = self.run_lint()
+        self.assertEqual(code, 0)
+        self.assertIn("   [2] gap kosong", out)
+        self.assertIn("   catatan: 2 | temuan: 1", out)
+
+        with open(self.path, "w", encoding="utf-8"):
+            pass
+        code, out = self.run_lint()
+        self.assertEqual(code, 0)
+        self.assertIn("   tidak ada temuan", out)
+        self.assertIn("   catatan: 0 | temuan: 0", out)
+
+    def test_script_only_reads_ledger(self):
+        self.write_entries([self.entry(1), self.entry(2, gap="")])
+        with open(self.path, encoding="utf-8") as fh:
+            before = fh.read()
+        code, _ = self.run_lint()
+        self.assertEqual(code, 0)
+        with open(self.path, encoding="utf-8") as fh:
+            self.assertEqual(fh.read(), before)
 
 
 if __name__ == "__main__":
