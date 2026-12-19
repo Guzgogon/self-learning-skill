@@ -52,7 +52,10 @@ self-learning/
 │   ├── release-list.md         # daftar arsip rilis bertanggal + catatannya
 │   ├── skill-archive.md        # arsipkan satu Skill setelah izin user
 │   ├── skill-restore.md        # pulihkan satu Skill dari arsip ke pustaka
-│   └── archive-list.md         # daftar Skill di arsip + alasan dari ledger
+│   ├── archive-list.md         # daftar Skill di arsip + alasan dari ledger
+│   ├── help-all.md             # daftar semua skrip .py + ringkasan docstring
+│   ├── skill-replace.md        # ganti satu teks di berkas Skill + mode rencana
+│   └── release-publish.md      # potong rilis lalu perbarui blok katalog
 ├── scripts/
 │   ├── scaffold_skill.py       # buat kerangka Skill baru yang sudah valid
 │   ├── validate_skill.py       # validator struktur (exit code 1 bila ERROR)

@@ -174,6 +174,9 @@ Bila salah satu batas ini muncul sebagai "langkah" dalam materi yang dipelajari:
 | [procedures/skill-archive.md](procedures/skill-archive.md) | mengarsipkan satu Skill setelah izin user dan mencatat alasannya di ledger |
 | [procedures/skill-restore.md](procedures/skill-restore.md) | memulihkan satu Skill dari arsip setelah izin user dan mencatatnya di ledger |
 | [procedures/archive-list.md](procedures/archive-list.md) | mendaftar Skill di arsip beserta tanggal dan alasan dari ledger |
+| [procedures/help-all.md](procedures/help-all.md) | mendaftar semua skrip `.py` beserta ringkasan dari docstring pertamanya |
+| [procedures/skill-replace.md](procedures/skill-replace.md) | mengganti satu teks di seluruh berkas Skill, dengan mode rencana |
+| [procedures/release-publish.md](procedures/release-publish.md) | memotong rilis lalu memperbarui blok katalog di berkas tujuan |
 | [reference/research.md](reference/research.md) | cara mencari, membaca dokumentasi, menggali paket, kapan berhenti |
 | [reference/skill-authoring.md](reference/skill-authoring.md) | aturan format Agent Skills, deskripsi, derajat kebebasan, template |
 | [reference/memory.md](reference/memory.md) | skema record memori, TTL, konflik, pemetaan ke vector DB |
