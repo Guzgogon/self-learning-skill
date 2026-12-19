@@ -75,6 +75,7 @@ skill_copy = load_script("skill_copy")
 progress_target = load_script("progress_target")
 ledger_orphans = load_script("ledger_orphans")
 ledger_window = load_script("ledger_window")
+ledger_dedupe = load_script("ledger_dedupe")
 
 
 def run_quiet(func, *args):
@@ -8498,6 +8499,155 @@ class LedgerWindowTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("ERROR gagal menulis", err.getvalue())
         self.assertIn("== Catatan ledger", out.getvalue())
+
+
+class LedgerDedupeTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.path = os.path.join(self.tmp.name, "ledger.jsonl")
+
+    def write_entries(self, entries):
+        with open(self.path, "w", encoding="utf-8") as fh:
+            for entry in entries:
+                fh.write(json.dumps(entry) + "\n")
+
+    def read_entries(self):
+        with open(self.path, encoding="utf-8") as fh:
+            return [json.loads(line) for line in fh if line.strip()]
+
+    def entry(self, id_, gap="pakai SDK X", decision="skill",
+              target="pakai-sdk-x", date="2026-12-05", confidence="B"):
+        return {
+            "v": 1, "id": id_, "date": date, "gap": gap,
+            "decision": decision, "target": target, "confidence": confidence,
+            "sources": [], "note": "", "verified": date,
+        }
+
+    def run_dedupe(self, *extra):
+        return run_quiet(ledger_dedupe.main, ["--file", self.path] + list(extra))
+
+    def run_dedupe_err(self, *extra):
+        err = io.StringIO()
+        with redirect_stdout(io.StringIO()), redirect_stderr(err):
+            code = ledger_dedupe.main(["--file", self.path] + list(extra))
+        return code, err.getvalue()
+
+    # --- menemukan catatan kembar ---
+
+    def test_reports_duplicates_with_kept_id_and_leaves_file(self):
+        self.write_entries([
+            self.entry(1),
+            self.entry(2, gap="membaca PDF", target="baca-pdf"),
+            self.entry(3),
+            self.entry(4, confidence="A"),
+            self.entry(5),
+        ])
+        before = self.read_entries()
+        code, out = self.run_dedupe()
+        self.assertEqual(code, 0)
+        self.assertIn("== Catatan kembar %s (2 kembar)" % self.path, out)
+        self.assertLess(out.index("[3]"), out.index("[5]"))
+        self.assertIn(
+            "   [3] duplikat dari [1]  2026-12-05  gap=pakai SDK X  "
+            "decision=skill  target=pakai-sdk-x  confidence=B", out
+        )
+        self.assertIn("   [5] duplikat dari [1]  ", out)
+        self.assertNotIn("[2] duplikat", out)
+        self.assertNotIn("[4] duplikat", out)
+        self.assertIn("   catatan: 5 | kembar: 2 | tersisa: 3", out)
+        self.assertEqual(self.read_entries(), before)
+
+    def test_different_field_is_not_a_duplicate(self):
+        self.write_entries([
+            self.entry(1),
+            self.entry(2, date="2026-12-06"),
+            self.entry(3, confidence="C"),
+            self.entry(4, target="skill-lain"),
+            self.entry(5, decision="patch"),
+        ])
+        code, out = self.run_dedupe()
+        self.assertEqual(code, 0)
+        self.assertIn("== Catatan kembar %s (0 kembar)" % self.path, out)
+        self.assertIn("   tidak ada catatan kembar", out)
+        self.assertIn("   catatan: 5 | kembar: 0 | tersisa: 5", out)
+
+    # --- --remove menulis ulang ledger ---
+
+    def test_remove_keeps_first_entry_and_order(self):
+        self.write_entries([
+            self.entry(1),
+            self.entry(2, gap="membaca PDF", target="baca-pdf"),
+            self.entry(3),
+            self.entry(4, confidence="A"),
+            self.entry(5),
+        ])
+        code, out = self.run_dedupe("--remove")
+        self.assertEqual(code, 0)
+        self.assertIn("   dihapus: 2 catatan", out)
+        self.assertIn("   ditulis: %s" % self.path, out)
+        ids = [item["id"] for item in self.read_entries()]
+        self.assertEqual(ids, [1, 2, 4])
+        kept = self.read_entries()
+        self.assertEqual(kept[0]["gap"], "pakai SDK X")
+        self.assertEqual(kept[1]["gap"], "membaca PDF")
+        self.assertEqual(kept[2]["confidence"], "A")
+
+    def test_remove_check_does_not_write(self):
+        self.write_entries([self.entry(1), self.entry(2), self.entry(3)])
+        with open(self.path, encoding="utf-8") as fh:
+            before = fh.read()
+        code, out = self.run_dedupe("--remove", "--check")
+        self.assertEqual(code, 0)
+        self.assertIn("   akan dihapus: 2 catatan", out)
+        self.assertIn("   akan ditulis: %s" % self.path, out)
+        self.assertIn("   --check: tidak ada berkas yang ditulis", out)
+        with open(self.path, encoding="utf-8") as fh:
+            self.assertEqual(fh.read(), before)
+
+    def test_remove_without_duplicates_leaves_file_untouched(self):
+        self.write_entries([self.entry(1), self.entry(2, gap="membaca PDF",
+                                            target="baca-pdf")])
+        os.utime(self.path, (1000000000, 1000000000))
+        code, out = self.run_dedupe("--remove")
+        self.assertEqual(code, 0)
+        self.assertIn("   tidak ada yang dihapus; berkas tidak disentuh", out)
+        self.assertEqual(os.stat(self.path).st_mtime, 1000000000)
+
+    # --- ketahanan dan kegagalan ---
+
+    def test_missing_and_empty_ledger(self):
+        missing = os.path.join(self.tmp.name, "tidak-ada.jsonl")
+        err = io.StringIO()
+        with redirect_stdout(io.StringIO()), redirect_stderr(err):
+            code = ledger_dedupe.main(["--file", missing])
+        self.assertEqual(code, 2)
+        self.assertIn("ERROR ledger tidak ditemukan", err.getvalue())
+        self.assertIn(missing, err.getvalue())
+
+        with open(self.path, "w", encoding="utf-8"):
+            pass
+        code, out = self.run_dedupe()
+        self.assertEqual(code, 0)
+        self.assertIn("Belum ada catatan", out)
+
+    def test_corrupt_line_is_skipped(self):
+        with open(self.path, "w", encoding="utf-8") as fh:
+            fh.write(json.dumps(self.entry(1)) + "\n")
+            fh.write("bukan json\n")
+            fh.write(json.dumps(self.entry(2)) + "\n")
+        code, out = self.run_dedupe()
+        self.assertEqual(code, 0)
+        self.assertIn("   [2] duplikat dari [1]", out)
+        self.assertIn("   catatan: 2 | kembar: 1 | tersisa: 1", out)
+
+    def test_write_failure_returns_1(self):
+        self.write_entries([self.entry(1), self.entry(2)])
+        os.makedirs(self.path + ".tmp")
+        code, err = self.run_dedupe_err("--remove")
+        self.assertEqual(code, 1)
+        self.assertIn("ERROR gagal menulis", err)
+        self.assertEqual([item["id"] for item in self.read_entries()], [1, 2])
 
 
 if __name__ == "__main__":
