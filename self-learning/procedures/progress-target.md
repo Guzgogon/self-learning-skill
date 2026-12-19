@@ -1,8 +1,8 @@
 # Prosedur: riwayat catatan per target Skill dari ledger
 
-Padanan dari `scripts/progress_target.py` untuk agent tanpa eksekusi kode. Semua langkah hanya membaca berkas: ledger `.learning/ledger.jsonl` (satu objek JSON per baris). Format entri ledger ada di [ledger.md](ledger.md).
+Padanan dari `scripts/progress_target.py` untuk agent tanpa eksekusi kode. Ledger `.learning/ledger.jsonl` (satu objek JSON per baris) hanya dibaca; satu-satunya berkas yang ditulis adalah berkas tujuan `--out`, bila user memberinya. Format entri ledger ada di [ledger.md](ledger.md).
 
-Tujuan: menampilkan riwayat per target Skill urut nama — jumlah catatan, tanggal terakhir, keputusan terakhir, dan sebaran keyakinan — atau tanda `belum tercatat` bila target tidak punya catatan.
+Tujuan: menampilkan riwayat per target Skill urut nama — jumlah catatan, tanggal terakhir, keputusan terakhir, dan sebaran keyakinan — atau tanda `belum tercatat` bila target tidak punya catatan; laporan yang sama bisa ditulis sebagai berkas Markdown lewat `--out <berkas>`.
 
 ## Langkah
 
@@ -17,6 +17,8 @@ Tujuan: menampilkan riwayat per target Skill urut nama — jumlah catatan, tangg
 5. Cetak satu bagian per target: `== <nama-target> (<N> catatan)`, lalu `tanggal terakhir:`, `keputusan terakhir:`, dan `keyakinan:`.
 6. Bila user menyebut satu target (`--target <nama>`), cetak hanya target itu. Target tanpa catatan → `   <nama>  belum tercatat`.
 7. Akhiri dengan `== Ringkasan` dan `target: N | tercatat: X | belum tercatat: Y`; dengan `--target`, N = 1 dan X/Y menunjukkan apakah target itu punya catatan.
+8. Bila user memberi berkas tujuan (`--out <berkas>`), tulis laporan yang sama sebagai berkas Markdown: judul `# Riwayat Target Skill`, baris `Ledger: <lokasi> (<N> target)`, satu bagian `## <nama-target>` berisi `- catatan:`, `- tanggal terakhir:`, `- keputusan terakhir:`, dan `- keyakinan:` (atau `- belum tercatat` untuk target tanpa catatan), lalu bagian `## Ringkasan`. Buat direktori induknya bila belum ada. Gagal menulis → `[GAGAL] gagal menulis <berkas>: <alasan>`.
+9. Keluaran stdout tidak berubah ketika `--out` dipakai: laporan tetap dicetak ke stdout seperti tanpa `--out`, dan tidak ada baris tambahan di stdout untuk pemberitahuan berkas ditulis.
 
 ## Bentuk laporan
 
@@ -47,11 +49,43 @@ Satu target yang belum punya catatan (`--target tidak-tercatat`):
    target: 1 | tercatat: 0 | belum tercatat: 1
 ```
 
+Berkas Markdown dari `--out laporan/riwayat.md`:
+
+```
+# Riwayat Target Skill
+
+Ledger: .learning/ledger.jsonl (2 target)
+
+## baca-pdf-scan
+
+- catatan: 1
+- tanggal terakhir: 2026-12-10
+- keputusan terakhir: skill
+- keyakinan: A=0 | B=0 | C=1 | U=0
+
+## pakai-sdk-x
+
+- catatan: 2
+- tanggal terakhir: 2026-12-02
+- keputusan terakhir: patch
+- keyakinan: A=1 | B=1 | C=0 | U=0
+
+## Ringkasan
+
+target: 2 | tercatat: 2 | belum tercatat: 0
+```
+
+Untuk target tanpa catatan, bagiannya hanya berisi `- belum tercatat`. Keluaran stdout tetap sama persis dengan laporan biasa; `--out` tidak menambah baris apa pun di stdout.
+
 ## Batas
 
-- Jangan menulis atau mengubah berkas apa pun; laporan ini hanya membaca.
+- Jangan menulis atau mengubah ledger; ledger hanya dibaca. Satu-satunya berkas yang ditulis adalah berkas tujuan `--out`.
 - Jangan mengarang entri, tanggal, atau keyakinan yang tidak ada di ledger.
 - Jangan menghitung entri tanpa `confidence` yang sah sebagai `U`; sebaran mengikuti nilainya apa adanya.
 - Jangan menandai target `belum tercatat` bila ledger punya catatan untuk nama itu; cocokkan nama target persis.
 - Jangan mengambil entri terakhir dari urutan baris di berkas; pakai tanggal lalu id.
+- Biarkan keluaran stdout sama persis saat `--out` dipakai; jangan menambah baris pemberitahuan "ditulis" di stdout.
+- Jangan menulis berkas `--out` bila ledger tidak ada atau kosong; sampaikan kegagalannya lebih dulu.
+- Jangan membuat direktori induk hanya untuk laporan stdout; buat hanya bila `--out` diberi dan belum ada.
+- Jangan mengklaim berkas Markdown sudah ditulis bila gagal menulis; sampaikan `[GAGAL] gagal menulis <berkas>: <alasan>`.
 - Jangan mencetak laporan bila ledger tidak ada atau bukan berkas; sampaikan kegagalannya.
