@@ -5506,7 +5506,7 @@ class LibraryStatsDiffTests(unittest.TestCase):
             out,
         )
         self.assertNotIn("[beda]", out)
-        self.assertEqual(out.count("<->"), 10)
+        self.assertEqual(out.count("<->"), 9)
 
         # skrip hanya membaca
         self.assertEqual(self.read(skill_md), before)
@@ -5532,7 +5532,7 @@ class LibraryStatsDiffTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("   Skill: 1 <-> 2 [beda]", out)
         self.assertIn("[beda]", out)
-        self.assertEqual(out.count("[beda]"), 9)
+        self.assertEqual(out.count("[beda]"), 8)
         self.assertIn(
             "   status: stable 0 | trial 1 <-> stable 1 | trial 1 [beda]", out
         )

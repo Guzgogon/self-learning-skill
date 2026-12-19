@@ -102,7 +102,7 @@ def cmd_diff(args):
     rows.append(marked(confidence_text(kiri), confidence_text(kanan)))
 
     names = (
-        ["Skill", "berkas", "baris"]
+        ["Skill", "berkas"]
         + list(library_stats.SECTIONS)
         + ["status", "deskripsi", "keyakinan"]
     )
