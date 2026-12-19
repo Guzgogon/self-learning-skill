@@ -50,7 +50,9 @@ self-learning/
 │   ├── ci-check.md             # semua pemeriksaan pustaka dalam satu laporan
 │   ├── health-report.md        # laporan kesehatan pustaka ke Markdown
 │   ├── release-list.md         # daftar arsip rilis bertanggal + catatannya
-│   └── skill-archive.md        # arsipkan satu Skill setelah izin user
+│   ├── skill-archive.md        # arsipkan satu Skill setelah izin user
+│   ├── skill-restore.md        # pulihkan satu Skill dari arsip ke pustaka
+│   └── archive-list.md         # daftar Skill di arsip + alasan dari ledger
 ├── scripts/
 │   ├── scaffold_skill.py       # buat kerangka Skill baru yang sudah valid
 │   ├── validate_skill.py       # validator struktur (exit code 1 bila ERROR)
