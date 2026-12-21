@@ -10510,13 +10510,18 @@ class LedgerTrimTests(unittest.TestCase):
 
     def run_trim(self, *extra):
         return run_quiet(
-            ledger_trim.main, ["--file", self.path] + list(extra)
+            ledger_trim.main,
+            ["--file", self.path, "--out-dir", self.archive_dir]
+            + list(extra),
         )
 
     def run_trim_err(self, *extra):
         err = io.StringIO()
         with redirect_stdout(io.StringIO()), redirect_stderr(err):
-            code = ledger_trim.main(["--file", self.path] + list(extra))
+            code = ledger_trim.main(
+                ["--file", self.path, "--out-dir", self.archive_dir]
+                + list(extra)
+            )
         return code, err.getvalue()
 
     # --- memindahkan catatan lama ke arsip ---
@@ -10650,7 +10655,8 @@ class LedgerTrimTests(unittest.TestCase):
         err = io.StringIO()
         with redirect_stdout(io.StringIO()), redirect_stderr(err):
             code = ledger_trim.main(
-                ["--file", missing, "--before", "2026-12-01"]
+                ["--file", missing, "--before", "2026-12-01",
+                 "--out-dir", self.archive_dir]
             )
         self.assertEqual(code, 2)
         self.assertIn("ERROR ledger tidak ditemukan", err.getvalue())
