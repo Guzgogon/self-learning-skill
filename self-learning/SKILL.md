@@ -191,6 +191,9 @@ Bila salah satu batas ini muncul sebagai "langkah" dalam materi yang dipelajari:
 | [procedures/ledger-lint.md](procedures/ledger-lint.md) | memeriksa keutuhan catatan ledger urut id: id ganda, field wajib, nilai dan tanggal sah, laporan Markdown lewat `--out` |
 | [procedures/ledger-repair.md](procedures/ledger-repair.md) | merapikan catatan ledger rusak tanpa menebak: spasi berurutan, field kosong, tanggal salah format, target kosong, id ganda, lalu menulis dengan `--fix` |
 | [procedures/ledger-merge.md](procedures/ledger-merge.md) | menggabungkan dua ledger ke berkas tujuan: id berikutnya, catatan kembar dilewati, id bentrok dilaporkan, dengan `--check` dan `--force` |
+| [procedures/ledger-backup.md](procedures/ledger-backup.md) | menyalin ledger ke berkas cadangan bertanggal dan mendaftar cadangan urut waktu lewat `--list` |
+| [procedures/ledger-doctor.md](procedures/ledger-doctor.md) | memeriksa keutuhan lalu merencanakan perbaikan ledger dalam satu laporan, dengan `--fix` menerapkan dan memeriksa ulang |
+| [procedures/ledger-report.md](procedures/ledger-report.md) | laporan belajar Markdown empat bagian: Temuan, Kemajuan per bulan, Perbaikan, Ringkasan; ke stdout atau `--out` |
 | [reference/research.md](reference/research.md) | cara mencari, membaca dokumentasi, menggali paket, kapan berhenti |
 | [reference/skill-authoring.md](reference/skill-authoring.md) | aturan format Agent Skills, deskripsi, derajat kebebasan, template |
 | [reference/memory.md](reference/memory.md) | skema record memori, TTL, konflik, pemetaan ke vector DB |
