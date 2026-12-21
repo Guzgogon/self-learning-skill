@@ -87,6 +87,7 @@ ledger_merge = load_script("ledger_merge")
 ledger_backup = load_script("ledger_backup")
 ledger_doctor = load_script("ledger_doctor")
 ledger_report = load_script("ledger_report")
+ledger_trim = load_script("ledger_trim")
 
 
 def run_quiet(func, *args):
@@ -10474,6 +10475,212 @@ class LedgerReportTests(unittest.TestCase):
         self.assertIn(
             "catatan: 0 | temuan: 0 | rencana: 0 | bulan: 0", out
         )
+
+
+class LedgerTrimTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.path = os.path.join(self.tmp.name, "ledger.jsonl")
+        self.archive_dir = os.path.join(self.tmp.name, ".learning", "archive")
+        self.archive_path = os.path.join(
+            self.archive_dir, "ledger-2026-12-01.jsonl"
+        )
+
+    def write_entries_to(self, path, entries):
+        with open(path, "w", encoding="utf-8") as fh:
+            for entry in entries:
+                fh.write(json.dumps(entry) + "\n")
+
+    def write_entries(self, entries):
+        self.write_entries_to(self.path, entries)
+
+    def read_entries(self, path):
+        with open(path, encoding="utf-8") as fh:
+            return [json.loads(line) for line in fh if line.strip()]
+
+    def entry(self, id_, gap="pakai SDK X", decision="skill",
+              target="pakai-sdk-x", date="2026-12-05", confidence="B",
+              note=""):
+        return {
+            "v": 1, "id": id_, "date": date, "gap": gap,
+            "decision": decision, "target": target, "confidence": confidence,
+            "sources": [], "note": note, "verified": date,
+        }
+
+    def run_trim(self, *extra):
+        return run_quiet(
+            ledger_trim.main, ["--file", self.path] + list(extra)
+        )
+
+    def run_trim_err(self, *extra):
+        err = io.StringIO()
+        with redirect_stdout(io.StringIO()), redirect_stderr(err):
+            code = ledger_trim.main(["--file", self.path] + list(extra))
+        return code, err.getvalue()
+
+    # --- memindahkan catatan lama ke arsip ---
+
+    def test_moves_old_entries_and_keeps_rest_order(self):
+        os.makedirs(self.archive_dir)
+        self.write_entries([
+            self.entry(1, date="2026-11-01"),
+            self.entry(2, date="2026-12-05"),
+            self.entry(3, date="2026-11-20"),
+            self.entry(4, date="2026-12-10"),
+            self.entry(5, date="2026-12-01"),
+            self.entry(6, date=""),
+            self.entry(7, date="12/05/2026"),
+            self.entry(8, date="2026-12-05"),
+        ])
+        code, out = self.run_trim("--before", "2026-12-01")
+        self.assertEqual(code, 0)
+        self.assertIn("== Pindah ledger %s (8 catatan)" % self.path, out)
+        self.assertIn("   sebelum: 2026-12-01", out)
+        self.assertIn("   arsip: %s" % self.archive_path, out)
+        self.assertIn("   dipindahkan: 2 | tersisa: 6", out)
+        self.assertIn("   ditulis: %s" % self.archive_path, out)
+        self.assertIn("   ditulis: %s" % self.path, out)
+        archive = self.read_entries(self.archive_path)
+        self.assertEqual([item["id"] for item in archive], [1, 3])
+        self.assertEqual(
+            [item["date"] for item in archive],
+            ["2026-11-01", "2026-11-20"],
+        )
+        entries = self.read_entries(self.path)
+        self.assertEqual(
+            [item["id"] for item in entries], [2, 4, 5, 6, 7, 8]
+        )
+        self.assertEqual(entries[4]["date"], "12/05/2026")
+
+    def test_check_reports_plan_without_writing(self):
+        os.makedirs(self.archive_dir)
+        self.write_entries([
+            self.entry(1, date="2026-11-01"),
+            self.entry(2, date="2026-12-05"),
+        ])
+        with open(self.path, encoding="utf-8") as fh:
+            before = fh.read()
+        code, out = self.run_trim("--before", "2026-12-01", "--check")
+        self.assertEqual(code, 0)
+        self.assertIn("   dipindahkan: 1 | tersisa: 1", out)
+        self.assertIn("   akan ditulis: %s" % self.archive_path, out)
+        self.assertIn("   akan ditulis: %s" % self.path, out)
+        self.assertIn("   --check: tidak ada berkas yang ditulis", out)
+        self.assertFalse(os.path.exists(self.archive_path))
+        with open(self.path, encoding="utf-8") as fh:
+            self.assertEqual(fh.read(), before)
+
+    # --- menimpa arsip dan tanpa catatan lama ---
+
+    def test_refuses_existing_archive_without_force(self):
+        os.makedirs(self.archive_dir)
+        self.write_entries([
+            self.entry(1, date="2026-11-01"),
+            self.entry(2, date="2026-12-05"),
+        ])
+        self.write_entries_to(
+            self.archive_path, [self.entry(9, date="2026-10-01")]
+        )
+        with open(self.path, encoding="utf-8") as fh:
+            before = fh.read()
+        code, err = self.run_trim_err("--before", "2026-12-01")
+        self.assertEqual(code, 2)
+        self.assertIn("ERROR arsip sudah ada", err)
+        self.assertIn(self.archive_path, err)
+        self.assertIn("--force", err)
+        archive = self.read_entries(self.archive_path)
+        self.assertEqual([item["id"] for item in archive], [9])
+        with open(self.path, encoding="utf-8") as fh:
+            self.assertEqual(fh.read(), before)
+
+    def test_force_overwrites_existing_archive(self):
+        os.makedirs(self.archive_dir)
+        self.write_entries([
+            self.entry(1, date="2026-11-01"),
+            self.entry(2, date="2026-12-05"),
+        ])
+        self.write_entries_to(
+            self.archive_path, [self.entry(9, date="2026-10-01")]
+        )
+        code, out = self.run_trim("--before", "2026-12-01", "--force")
+        self.assertEqual(code, 0)
+        self.assertIn("   ditulis: %s" % self.archive_path, out)
+        archive = self.read_entries(self.archive_path)
+        self.assertEqual([item["id"] for item in archive], [1])
+        entries = self.read_entries(self.path)
+        self.assertEqual([item["id"] for item in entries], [2])
+
+    def test_no_old_entries_leaves_files_untouched(self):
+        os.makedirs(self.archive_dir)
+        self.write_entries([
+            self.entry(1, date="2026-12-01"),
+            self.entry(2, date="2026-12-05"),
+        ])
+        with open(self.path, encoding="utf-8") as fh:
+            before = fh.read()
+        code, out = self.run_trim("--before", "2026-12-01")
+        self.assertEqual(code, 0)
+        self.assertIn("   dipindahkan: 0 | tersisa: 2", out)
+        self.assertIn(
+            "   tidak ada catatan yang dipindahkan; berkas tidak disentuh",
+            out,
+        )
+        self.assertFalse(os.path.exists(self.archive_path))
+        with open(self.path, encoding="utf-8") as fh:
+            self.assertEqual(fh.read(), before)
+
+    # --- masukan dan berkas tidak sah ---
+
+    def test_invalid_before_date_fails(self):
+        os.makedirs(self.archive_dir)
+        self.write_entries([self.entry(1, date="2026-11-01")])
+        code, err = self.run_trim_err("--before", "12/01/2026")
+        self.assertEqual(code, 2)
+        self.assertIn("ERROR tanggal --before tidak sah", err)
+        self.assertIn("12/01/2026", err)
+        code, err = self.run_trim_err("--before", "2026-13-01")
+        self.assertEqual(code, 2)
+        self.assertIn("ERROR tanggal --before tidak sah", err)
+        self.assertIn("2026-13-01", err)
+
+    def test_missing_ledger_or_archive_dir_fails(self):
+        os.makedirs(self.archive_dir)
+        missing = os.path.join(self.tmp.name, "tidak-ada.jsonl")
+        err = io.StringIO()
+        with redirect_stdout(io.StringIO()), redirect_stderr(err):
+            code = ledger_trim.main(
+                ["--file", missing, "--before", "2026-12-01"]
+            )
+        self.assertEqual(code, 2)
+        self.assertIn("ERROR ledger tidak ditemukan", err.getvalue())
+        self.assertIn(missing, err.getvalue())
+
+        self.write_entries([self.entry(1, date="2026-11-01")])
+        os.rmdir(self.archive_dir)
+        code, err = self.run_trim_err("--before", "2026-12-01")
+        self.assertEqual(code, 2)
+        self.assertIn("ERROR direktori arsip tidak ada", err)
+        self.assertIn(self.archive_dir, err)
+
+        with open(self.archive_dir, "w", encoding="utf-8") as fh:
+            fh.write("bukan direktori\n")
+        code, err = self.run_trim_err("--before", "2026-12-01")
+        self.assertEqual(code, 2)
+        self.assertIn("ERROR bukan direktori", err)
+
+    def test_write_failure_returns_1(self):
+        os.makedirs(self.archive_dir)
+        self.write_entries([self.entry(1, date="2026-11-01")])
+        os.makedirs(self.archive_path + ".tmp")
+        with open(self.path, encoding="utf-8") as fh:
+            before = fh.read()
+        code, err = self.run_trim_err("--before", "2026-12-01")
+        self.assertEqual(code, 1)
+        self.assertIn("ERROR gagal menulis", err)
+        self.assertFalse(os.path.exists(self.archive_path))
+        with open(self.path, encoding="utf-8") as fh:
+            self.assertEqual(fh.read(), before)
 
 
 class LedgerImportTests(unittest.TestCase):

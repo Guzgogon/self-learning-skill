@@ -113,10 +113,11 @@ self-learning/
 │   ├── ledger_merge.py         # gabungkan dua ledger jadi satu berkas tujuan
 │   ├── ledger_backup.py        # cadangkan ledger ke berkas bertanggal, atau daftar cadangan
 │   ├── ledger_doctor.py        # periksa lalu rencanakan perbaikan ledger, --fix menerapkan
-│   └── ledger_report.py        # laporan belajar Markdown: temuan, kemajuan, perbaikan
+│   ├── ledger_report.py        # laporan belajar Markdown: temuan, kemajuan, perbaikan
+│   └── ledger_trim.py          # pindahkan catatan ledger lama ke arsip bertanggal
 └── evals/
     ├── evals.json              # evaluasi untuk Skill ini sendiri
-    └── tests/test_scripts.py   # unit test untuk lima puluh tujuh skrip
+    └── tests/test_scripts.py   # unit test untuk lima puluh delapan skrip
 
 .github/workflows/test.yml      # jalankan validator + unit test di CI
 
@@ -215,6 +216,7 @@ Kalau agent Anda bukan Claude Code tapi memakai format Agent Skills (API `contai
 | Cadangkan ledger sebelum diubah | `python scripts/ledger_backup.py` |
 | Periksa lalu rencanakan perbaikan ledger | `python scripts/ledger_doctor.py` |
 | Laporan belajar lengkap ke Markdown | `python scripts/ledger_report.py --out laporan/belajar.md` |
+| Pindahkan catatan ledger lama ke arsip | `python scripts/ledger_trim.py --before 2026-12-01` |
 | Audit sumber Skill yang kedaluwarsa | `python scripts/source_audit.py ~/.claude/skills` |
 | Gabungkan dua Skill yang tumpang tindih | `python scripts/skill_merge.py <skill-a> <skill-b> --name <nama-baru>` |
 | Uji pemilihan Skill dari deskripsi | `python scripts/selection_eval.py ~/.claude/skills` |
