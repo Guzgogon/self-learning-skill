@@ -86,6 +86,7 @@ ledger_repair = load_script("ledger_repair")
 ledger_merge = load_script("ledger_merge")
 ledger_backup = load_script("ledger_backup")
 ledger_doctor = load_script("ledger_doctor")
+ledger_report = load_script("ledger_report")
 
 
 def run_quiet(func, *args):
@@ -10330,6 +10331,149 @@ class LedgerDoctorTests(unittest.TestCase):
         self.assertIn("ERROR gagal menulis", err)
         entries = self.read_entries()
         self.assertEqual(entries[0]["gap"], "pakai  SDK")
+
+
+class LedgerReportTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.path = os.path.join(self.tmp.name, "ledger.jsonl")
+
+    def write_entries(self, entries):
+        with open(self.path, "w", encoding="utf-8") as fh:
+            for entry in entries:
+                fh.write(json.dumps(entry) + "\n")
+
+    def entry(self, id_, gap="pakai SDK X", decision="skill",
+              target="pakai-sdk-x", date="2026-12-05", confidence="B",
+              note=""):
+        return {
+            "v": 1, "id": id_, "date": date, "gap": gap,
+            "decision": decision, "target": target, "confidence": confidence,
+            "sources": [], "note": note, "verified": date,
+        }
+
+    def run_report(self, *extra):
+        return run_quiet(
+            ledger_report.main, ["--file", self.path] + list(extra)
+        )
+
+    def run_report_all(self, *extra):
+        out = io.StringIO()
+        err = io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            code = ledger_report.main(["--file", self.path] + list(extra))
+        return code, out.getvalue(), err.getvalue()
+
+    # --- laporan lengkap ke stdout ---
+
+    def test_report_to_stdout_has_all_sections(self):
+        self.write_entries([
+            self.entry(1, gap="pakai  SDK", date="2026-12-05"),
+            self.entry(2, target="", decision="skill", date="2026-12-10"),
+            self.entry(3, gap="", date="2026-11-05"),
+            self.entry(4, confidence="Z", date="2026-12-05"),
+        ])
+        code, out = self.run_report()
+        self.assertEqual(code, 0)
+        self.assertTrue(out.startswith("# Laporan Belajar Ledger\n"))
+        self.assertIn("Ledger: %s (4 catatan)" % self.path, out)
+        self.assertIn("## Temuan", out)
+        self.assertIn("- [2] target kosong untuk decision skill", out)
+        self.assertIn("- [3] gap kosong", out)
+        self.assertIn("- [4] confidence tidak sah: Z", out)
+        self.assertIn("## Kemajuan", out)
+        self.assertIn("### 2026-11 (1 catatan)", out)
+        self.assertIn("### 2026-12 (3 catatan)", out)
+        self.assertLess(
+            out.index("### 2026-11"), out.index("### 2026-12")
+        )
+        self.assertIn("- [1] gap: pakai  SDK -> pakai SDK", out)
+        self.assertIn(
+            "- [2] decision: skill -> none (target kosong)", out
+        )
+        self.assertIn("## Ringkasan", out)
+        self.assertIn(
+            "catatan: 4 | temuan: 3 | rencana: 2 | bulan: 2", out
+        )
+        self.assertLess(out.index("## Temuan"), out.index("## Kemajuan"))
+        self.assertLess(out.index("## Kemajuan"), out.index("## Perbaikan"))
+        self.assertLess(out.index("## Perbaikan"), out.index("## Ringkasan"))
+
+    def test_report_out_writes_markdown_and_keeps_parent(self):
+        self.write_entries([
+            self.entry(1, gap="pakai  SDK"),
+            self.entry(2, target="", decision="skill"),
+        ])
+        code, report_text = self.run_report()
+        self.assertEqual(code, 0)
+
+        target = os.path.join(self.tmp.name, "laporan", "dalam", "belajar.md")
+        code, out = self.run_quiet_report("--out", target)
+        self.assertEqual(code, 0)
+        self.assertIn(
+            "Laporan belajar: %s (2 catatan | 1 temuan | 2 rencana)" % target,
+            out,
+        )
+        self.assertNotIn("# Laporan Belajar", out)
+        self.assertTrue(os.path.isfile(target))
+        with open(target, encoding="utf-8") as fh:
+            self.assertEqual(fh.read(), report_text)
+
+    def run_quiet_report(self, *extra):
+        return run_quiet(
+            ledger_report.main, ["--file", self.path] + list(extra)
+        )
+
+    # --- ketahanan dan masukan tidak sah ---
+
+    def test_report_out_write_failure_returns_1(self):
+        self.write_entries([self.entry(1, gap="pakai  SDK")])
+        target = os.path.join(self.tmp.name, "tujuan-adalah-direktori")
+        os.makedirs(target)
+        code, out, err = self.run_report_all("--out", target)
+        self.assertEqual(code, 1)
+        self.assertIn("ERROR gagal menulis", err)
+        self.assertEqual(out, "")
+
+    def test_missing_ledger_fails(self):
+        missing = os.path.join(self.tmp.name, "tidak-ada.jsonl")
+        err = io.StringIO()
+        out = io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            code = ledger_report.main(["--file", missing])
+        self.assertEqual(code, 2)
+        self.assertIn("ERROR ledger tidak ditemukan", err.getvalue())
+        self.assertIn(missing, err.getvalue())
+        self.assertEqual(out.getvalue(), "")
+
+    def test_corrupt_line_is_skipped_with_warning(self):
+        with open(self.path, "w", encoding="utf-8") as fh:
+            fh.write(json.dumps(self.entry(1, gap="pakai  SDK")) + "\n")
+            fh.write("bukan json\n")
+            fh.write(json.dumps(self.entry(2, gap="")) + "\n")
+        code, out, err = self.run_report_all()
+        self.assertEqual(code, 0)
+        self.assertIn("WARNING", err)
+        self.assertIn("Ledger: %s (2 catatan)" % self.path, out)
+        self.assertIn("- [2] gap kosong", out)
+        self.assertIn("- [1] gap: pakai  SDK -> pakai SDK", out)
+        self.assertIn(
+            "catatan: 2 | temuan: 1 | rencana: 1 | bulan: 1", out
+        )
+
+    def test_empty_ledger_report_has_zero_counts(self):
+        with open(self.path, "w", encoding="utf-8"):
+            pass
+        code, out = self.run_report()
+        self.assertEqual(code, 0)
+        self.assertIn("Ledger: %s (0 catatan)" % self.path, out)
+        self.assertIn("## Temuan\n\ntidak ada temuan", out)
+        self.assertIn("## Kemajuan\n\nbelum ada catatan", out)
+        self.assertIn("## Perbaikan\n\ntidak ada rencana perbaikan", out)
+        self.assertIn(
+            "catatan: 0 | temuan: 0 | rencana: 0 | bulan: 0", out
+        )
 
 
 class LedgerImportTests(unittest.TestCase):
