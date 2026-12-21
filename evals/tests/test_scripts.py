@@ -89,6 +89,7 @@ ledger_doctor = load_script("ledger_doctor")
 ledger_report = load_script("ledger_report")
 ledger_trim = load_script("ledger_trim")
 ledger_diff = load_script("ledger_diff")
+ledger_queue = load_script("ledger_queue")
 
 
 def run_quiet(func, *args):
@@ -10846,6 +10847,231 @@ class LedgerDiffTests(unittest.TestCase):
             "berubah: 1 | field: 2",
             out,
         )
+
+
+class LedgerQueueTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.path = os.path.join(self.tmp.name, "ledger.jsonl")
+        self.today = date.today()
+
+    def write_entries(self, entries):
+        with open(self.path, "w", encoding="utf-8") as fh:
+            for entry in entries:
+                fh.write(json.dumps(entry) + "\n")
+
+    def entry(self, id_, gap="pakai SDK X", decision="skill",
+              target="pakai-sdk-x", date="2026-12-05", confidence="B",
+              note="", verified=None):
+        if verified is None:
+            verified = date
+        return {
+            "v": 1, "id": id_, "date": date, "gap": gap,
+            "decision": decision, "target": target, "confidence": confidence,
+            "sources": [], "note": note, "verified": verified,
+        }
+
+    def run_queue(self, *extra):
+        return run_quiet(
+            ledger_queue.main, ["--file", self.path] + list(extra)
+        )
+
+    def run_queue_all(self, *extra):
+        out = io.StringIO()
+        err = io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            code = ledger_queue.main(["--file", self.path] + list(extra))
+        return code, out.getvalue(), err.getvalue()
+
+    # --- antrean urut paling lama ---
+
+    def test_queue_orders_oldest_first_and_includes_reasons(self):
+        old200 = (self.today - timedelta(days=200)).isoformat()
+        old91 = (self.today - timedelta(days=91)).isoformat()
+        old90 = (self.today - timedelta(days=90)).isoformat()
+        fresh = (self.today - timedelta(days=5)).isoformat()
+        self.write_entries([
+            self.entry(1, gap="satu", target="satu-target",
+                       date="2026-11-01", verified=old200),
+            self.entry(2, gap="dua", target="dua-target",
+                       date="2026-12-05", confidence="U", verified=fresh),
+            self.entry(3, gap="tiga", target="tiga-target",
+                       date="2026-10-01", verified=""),
+            self.entry(4, gap="empat", target="empat-target",
+                       verified=fresh),
+            self.entry(5, gap="lima", target="lima-target",
+                       verified=old90),
+            self.entry(6, gap="enam", target="enam-target",
+                       date="2026-09-01", verified=old91),
+        ])
+        code, out = self.run_queue()
+        self.assertEqual(code, 0)
+        self.assertIn(
+            "== Antrean verifikasi ledger %s (hari 90)" % self.path, out
+        )
+        line3 = (
+            "   [3] 2026-10-01  gap=tiga  target=tiga-target  "
+            "saran: ledger.py verify 3"
+        )
+        line1 = (
+            "   [1] 2026-11-01  gap=satu  target=satu-target  "
+            "saran: ledger.py verify 1"
+        )
+        line6 = (
+            "   [6] 2026-09-01  gap=enam  target=enam-target  "
+            "saran: ledger.py verify 6"
+        )
+        line2 = (
+            "   [2] 2026-12-05  gap=dua  target=dua-target  "
+            "saran: ledger.py verify 2"
+        )
+        self.assertIn(line3, out)
+        self.assertIn(line1, out)
+        self.assertIn(line6, out)
+        self.assertIn(line2, out)
+        self.assertLess(out.index(line3), out.index(line1))
+        self.assertLess(out.index(line1), out.index(line6))
+        self.assertLess(out.index(line6), out.index(line2))
+        self.assertNotIn("[4]", out)
+        self.assertNotIn("[5]", out)
+        self.assertIn("== Ringkasan", out)
+        self.assertIn("   antrean: 4 | catatan: 6", out)
+
+    def test_limit_limits_displayed_lines(self):
+        self.write_entries([
+            self.entry(3, gap="tiga", target="tiga-target", verified=""),
+            self.entry(1, gap="satu", target="satu-target", verified=""),
+            self.entry(2, gap="dua", target="dua-target", verified=""),
+        ])
+        code, out = self.run_queue("--limit", "2")
+        self.assertEqual(code, 0)
+        line1 = (
+            "   [1] 2026-12-05  gap=satu  target=satu-target  "
+            "saran: ledger.py verify 1"
+        )
+        line2 = (
+            "   [2] 2026-12-05  gap=dua  target=dua-target  "
+            "saran: ledger.py verify 2"
+        )
+        line3 = (
+            "   [3] 2026-12-05  gap=tiga  target=tiga-target  "
+            "saran: ledger.py verify 3"
+        )
+        self.assertIn(line1, out)
+        self.assertIn(line2, out)
+        self.assertNotIn(line3, out)
+        self.assertLess(out.index(line1), out.index(line2))
+        self.assertIn("   antrean: 3 | catatan: 3", out)
+
+    # --- --out menulis berkas Markdown ---
+
+    def test_out_writes_markdown_and_creates_parent(self):
+        self.write_entries([
+            self.entry(1, gap="satu", target="satu-target",
+                       date="2026-11-01", verified=""),
+            self.entry(2, gap="dua", target="dua-target",
+                       verified=self.today.isoformat()),
+        ])
+        target = os.path.join(self.tmp.name, "laporan", "dalam", "antrean.md")
+        code, out = self.run_queue("--out", target)
+        self.assertEqual(code, 0)
+        self.assertIn(
+            "Antrean verifikasi: %s (1 antrean | 2 catatan)" % target, out
+        )
+        self.assertNotIn("== Antrean verifikasi ledger", out)
+        self.assertTrue(os.path.isfile(target))
+        with open(target, encoding="utf-8") as fh:
+            text = fh.read()
+        self.assertTrue(text.startswith("# Antrean Verifikasi Ledger\n"))
+        self.assertIn("Ledger: %s (2 catatan)" % self.path, text)
+        self.assertIn("Hari: 90", text)
+        self.assertIn(
+            "- [1] 2026-11-01  gap=satu  target=satu-target  "
+            "saran: ledger.py verify 1",
+            text,
+        )
+        self.assertNotIn("[2]", text)
+        self.assertIn("## Ringkasan", text)
+        self.assertIn("antrean: 1 | catatan: 2", text)
+
+    def test_out_write_failure_returns_1(self):
+        self.write_entries([
+            self.entry(1, gap="satu", target="satu-target", verified=""),
+        ])
+        target = os.path.join(self.tmp.name, "tujuan-adalah-direktori")
+        os.makedirs(target)
+        code, out, err = self.run_queue_all("--out", target)
+        self.assertEqual(code, 1)
+        self.assertIn("ERROR gagal menulis", err)
+        self.assertEqual(out, "")
+
+    # --- antrean kosong, masukan tidak sah, dan baris rusak ---
+
+    def test_empty_queue_reports_no_entries(self):
+        self.write_entries([
+            self.entry(1, verified=self.today.isoformat()),
+        ])
+        code, out = self.run_queue()
+        self.assertEqual(code, 0)
+        self.assertIn(
+            "== Antrean verifikasi ledger %s (hari 90)" % self.path, out
+        )
+        self.assertIn("   tidak ada catatan yang perlu diverifikasi", out)
+        self.assertIn("   antrean: 0 | catatan: 1", out)
+        self.assertNotIn("saran: ledger.py verify", out)
+
+    def test_missing_ledger_and_invalid_options_fail(self):
+        missing = os.path.join(self.tmp.name, "tidak-ada.jsonl")
+        out = io.StringIO()
+        err = io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            code = ledger_queue.main(["--file", missing])
+        self.assertEqual(code, 2)
+        self.assertIn("ERROR ledger tidak ditemukan", err.getvalue())
+        self.assertIn(missing, err.getvalue())
+        self.assertEqual(out.getvalue(), "")
+
+        self.write_entries([self.entry(1)])
+        code, out, err = self.run_queue_all("--days", "-1")
+        self.assertEqual(code, 2)
+        self.assertIn("ERROR --days tidak boleh negatif", err)
+        self.assertEqual(out, "")
+        code, out, err = self.run_queue_all("--limit", "-1")
+        self.assertEqual(code, 2)
+        self.assertIn("ERROR --limit tidak boleh negatif", err)
+        self.assertEqual(out, "")
+
+    def test_corrupt_lines_skipped_with_warning_and_days_option(self):
+        old60 = (self.today - timedelta(days=60)).isoformat()
+        old5 = (self.today - timedelta(days=5)).isoformat()
+        with open(self.path, "w", encoding="utf-8") as fh:
+            fh.write(json.dumps(self.entry(
+                1, gap="satu", target="satu-target", verified=old60
+            )) + "\n")
+            fh.write("bukan json\n")
+            fh.write(json.dumps(self.entry(
+                2, gap="dua", target="dua-target", confidence="U",
+                verified=old5
+            )) + "\n")
+        code, out, err = self.run_queue_all("--days", "30")
+        self.assertEqual(code, 0)
+        self.assertIn("WARNING", err)
+        self.assertIn(
+            "== Antrean verifikasi ledger %s (hari 30)" % self.path, out
+        )
+        line1 = (
+            "   [1] 2026-12-05  gap=satu  target=satu-target  "
+            "saran: ledger.py verify 1"
+        )
+        line2 = (
+            "   [2] 2026-12-05  gap=dua  target=dua-target  "
+            "saran: ledger.py verify 2"
+        )
+        self.assertIn(line1, out)
+        self.assertIn(line2, out)
+        self.assertLess(out.index(line1), out.index(line2))
+        self.assertIn("   antrean: 2 | catatan: 2", out)
 
 
 class LedgerImportTests(unittest.TestCase):
