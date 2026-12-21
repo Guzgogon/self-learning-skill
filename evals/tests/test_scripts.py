@@ -88,6 +88,7 @@ ledger_backup = load_script("ledger_backup")
 ledger_doctor = load_script("ledger_doctor")
 ledger_report = load_script("ledger_report")
 ledger_trim = load_script("ledger_trim")
+ledger_diff = load_script("ledger_diff")
 
 
 def run_quiet(func, *args):
@@ -10687,6 +10688,164 @@ class LedgerTrimTests(unittest.TestCase):
         self.assertFalse(os.path.exists(self.archive_path))
         with open(self.path, encoding="utf-8") as fh:
             self.assertEqual(fh.read(), before)
+
+
+class LedgerDiffTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.left = os.path.join(self.tmp.name, "kiri.jsonl")
+        self.right = os.path.join(self.tmp.name, "kanan.jsonl")
+
+    def write_entries(self, path, entries):
+        with open(path, "w", encoding="utf-8") as fh:
+            for entry in entries:
+                fh.write(json.dumps(entry) + "\n")
+
+    def entry(self, id_, gap="pakai SDK X", decision="skill",
+              target="pakai-sdk-x", date="2026-12-05", confidence="B",
+              note=""):
+        return {
+            "v": 1, "id": id_, "date": date, "gap": gap,
+            "decision": decision, "target": target, "confidence": confidence,
+            "sources": [], "note": note, "verified": date,
+        }
+
+    def run_diff(self, left=None, right=None):
+        out = io.StringIO()
+        err = io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            code = ledger_diff.main(
+                [left or self.left, right or self.right]
+            )
+        return code, out.getvalue(), err.getvalue()
+
+    # --- perbedaan per id ---
+
+    def test_reports_only_entries_and_changed_fields(self):
+        self.write_entries(self.left, [
+            self.entry(1),
+            self.entry(2),
+            self.entry(3, gap="lama", decision="memory",
+                       target="env:python", confidence="C"),
+            self.entry(6, gap="hanya kiri", target="kiri"),
+        ])
+        self.write_entries(self.right, [
+            self.entry(1),
+            self.entry(2, gap="pakai SDK Y", target="pakai-sdk-y",
+                       confidence="A", decision="patch",
+                       date="2026-12-06", note="baru"),
+            self.entry(3, gap="lama", decision="memory",
+                       target="env:python", confidence="C"),
+            self.entry(7, gap="hanya kanan", target="kanan"),
+        ])
+        code, out, _err = self.run_diff()
+        self.assertEqual(code, 1)
+        self.assertIn(
+            "== Bandingkan ledger %s vs %s (4 + 4 catatan)"
+            % (self.left, self.right),
+            out,
+        )
+        self.assertIn("   [2] gap: pakai SDK X -> pakai SDK Y", out)
+        self.assertIn("   [2] decision: skill -> patch", out)
+        self.assertIn("   [2] target: pakai-sdk-x -> pakai-sdk-y", out)
+        self.assertIn("   [2] confidence: B -> A", out)
+        self.assertIn("   [2] date: 2026-12-05 -> 2026-12-06", out)
+        self.assertIn("   [2] note: - -> baru", out)
+        self.assertIn(
+            "   [6] hanya di kiri: 2026-12-05  gap=hanya kiri  "
+            "decision=skill  target=kiri  confidence=B  note=-",
+            out,
+        )
+        self.assertIn(
+            "   [7] hanya di kanan: 2026-12-05  gap=hanya kanan  "
+            "decision=skill  target=kanan  confidence=B  note=-",
+            out,
+        )
+        self.assertNotIn("[1]", out)
+        self.assertNotIn("[3]", out)
+        self.assertLess(out.index("[2] note"), out.index("[6] hanya"))
+        self.assertIn("== Ringkasan", out)
+        self.assertIn(
+            "   catatan: 4 + 4 | hanya kiri: 1 | hanya kanan: 1 | "
+            "berubah: 1 | field: 6",
+            out,
+        )
+
+    def test_identical_ledgers_return_0(self):
+        entries = [
+            self.entry(1),
+            self.entry(2, gap="pakai SDK Y", target="pakai-sdk-y"),
+        ]
+        self.write_entries(self.left, entries)
+        self.write_entries(self.right, entries)
+        code, out, _err = self.run_diff()
+        self.assertEqual(code, 0)
+        self.assertIn("   tidak ada perbedaan", out)
+        self.assertIn(
+            "   catatan: 2 + 2 | hanya kiri: 0 | hanya kanan: 0 | "
+            "berubah: 0 | field: 0",
+            out,
+        )
+        self.assertNotIn("[1]", out)
+
+    def test_only_listed_fields_are_compared(self):
+        left_entry = self.entry(1)
+        left_entry["sources"] = ["https://contoh"]
+        left_entry["verified"] = "2026-11-01"
+        self.write_entries(self.left, [left_entry])
+        self.write_entries(self.right, [self.entry(1)])
+        code, out, _err = self.run_diff()
+        self.assertEqual(code, 0)
+        self.assertIn("   tidak ada perbedaan", out)
+        self.assertIn(
+            "   catatan: 1 + 1 | hanya kiri: 0 | hanya kanan: 0 | "
+            "berubah: 0 | field: 0",
+            out,
+        )
+
+    # --- masukan tidak sah dan baris rusak ---
+
+    def test_missing_ledger_fails(self):
+        missing = os.path.join(self.tmp.name, "tidak-ada.jsonl")
+        self.write_entries(self.right, [self.entry(1)])
+        code, out, err = self.run_diff(missing, self.right)
+        self.assertEqual(code, 2)
+        self.assertIn("ERROR ledger tidak ditemukan", err)
+        self.assertIn(missing, err)
+        self.assertEqual(out, "")
+
+        self.write_entries(self.left, [self.entry(1)])
+        code, out, err = self.run_diff(self.left, missing)
+        self.assertEqual(code, 2)
+        self.assertIn("ERROR ledger tidak ditemukan", err)
+        self.assertIn(missing, err)
+        self.assertEqual(out, "")
+
+    def test_corrupt_lines_are_skipped_with_warning(self):
+        with open(self.left, "w", encoding="utf-8") as fh:
+            fh.write(json.dumps(self.entry(1)) + "\n")
+            fh.write("bukan json\n")
+            fh.write(json.dumps(self.entry(2)) + "\n")
+        self.write_entries(self.right, [
+            self.entry(1),
+            self.entry(2, gap="pakai SDK Y", target="pakai-sdk-y"),
+        ])
+        code, out, err = self.run_diff()
+        self.assertEqual(code, 1)
+        self.assertIn("WARNING", err)
+        self.assertIn(
+            "== Bandingkan ledger %s vs %s (2 + 2 catatan)"
+            % (self.left, self.right),
+            out,
+        )
+        self.assertIn("   [2] gap: pakai SDK X -> pakai SDK Y", out)
+        self.assertIn("   [2] target: pakai-sdk-x -> pakai-sdk-y", out)
+        self.assertIn(
+            "   catatan: 2 + 2 | hanya kiri: 0 | hanya kanan: 0 | "
+            "berubah: 1 | field: 2",
+            out,
+        )
 
 
 class LedgerImportTests(unittest.TestCase):
