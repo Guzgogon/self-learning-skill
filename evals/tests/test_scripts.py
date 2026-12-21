@@ -85,6 +85,7 @@ ledger_import = load_script("ledger_import")
 ledger_repair = load_script("ledger_repair")
 ledger_merge = load_script("ledger_merge")
 ledger_backup = load_script("ledger_backup")
+ledger_doctor = load_script("ledger_doctor")
 
 
 def run_quiet(func, *args):
@@ -10158,6 +10159,177 @@ class LedgerBackupTests(unittest.TestCase):
         code, err = self.run_backup_err()
         self.assertEqual(code, 1)
         self.assertIn("ERROR gagal menulis", err)
+
+
+class LedgerDoctorTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.path = os.path.join(self.tmp.name, "ledger.jsonl")
+
+    def write_entries(self, entries):
+        with open(self.path, "w", encoding="utf-8") as fh:
+            for entry in entries:
+                fh.write(json.dumps(entry) + "\n")
+
+    def read_entries(self):
+        with open(self.path, encoding="utf-8") as fh:
+            return [json.loads(line) for line in fh if line.strip()]
+
+    def entry(self, id_, gap="pakai SDK X", decision="skill",
+              target="pakai-sdk-x", date="2026-12-05", confidence="B",
+              note=""):
+        return {
+            "v": 1, "id": id_, "date": date, "gap": gap,
+            "decision": decision, "target": target, "confidence": confidence,
+            "sources": [], "note": note, "verified": date,
+        }
+
+    def run_doctor(self, *extra):
+        return run_quiet(
+            ledger_doctor.main, ["--file", self.path] + list(extra)
+        )
+
+    def run_doctor_all(self, *extra):
+        out = io.StringIO()
+        err = io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            code = ledger_doctor.main(["--file", self.path] + list(extra))
+        return code, out.getvalue(), err.getvalue()
+
+    def mixed_entries(self):
+        return [
+            self.entry(1, gap="pakai  SDK"),
+            self.entry(2, target="", decision="skill"),
+            self.entry(3, gap=""),
+            self.entry(4, confidence="Z"),
+            self.entry(1, gap="pakai SDK Y", target="pakai-sdk-y"),
+        ]
+
+    # --- laporan temuan dan rencana tanpa menulis ---
+
+    def test_reports_findings_and_plans_without_writing(self):
+        self.write_entries(self.mixed_entries())
+        with open(self.path, encoding="utf-8") as fh:
+            before = fh.read()
+        code, out = self.run_doctor()
+        self.assertEqual(code, 1)
+        self.assertIn("== Dokter ledger %s (5 catatan)" % self.path, out)
+        self.assertIn("   [1] rencana: gap: pakai  SDK -> pakai SDK", out)
+        self.assertIn("   [1] id ganda (dengan [1])", out)
+        self.assertIn("   [1] rencana: id: 1 -> 5 (id ganda)", out)
+        self.assertIn(
+            "   [2] target kosong untuk decision skill", out
+        )
+        self.assertIn(
+            "   [2] rencana: decision: skill -> none (target kosong)", out
+        )
+        self.assertIn("   [3] gap kosong", out)
+        self.assertIn("   [4] confidence tidak sah: Z", out)
+        self.assertIn(
+            "   catatan: 5 | temuan: 4 | rencana: 3", out
+        )
+        self.assertNotIn("Periksa ulang", out)
+        self.assertNotIn("ditulis:", out)
+        with open(self.path, encoding="utf-8") as fh:
+            self.assertEqual(fh.read(), before)
+
+    # --- --fix menerapkan rencana lalu memeriksa ulang ---
+
+    def test_fix_applies_plans_and_reports_remaining(self):
+        self.write_entries(self.mixed_entries())
+        code, out = self.run_doctor("--fix")
+        self.assertEqual(code, 1)
+        self.assertIn("   [1] rencana: id: 1 -> 5 (id ganda)", out)
+        self.assertIn("   ditulis: %s" % self.path, out)
+        self.assertIn(
+            "== Periksa ulang ledger %s (5 catatan)" % self.path, out
+        )
+        self.assertIn("   [3] gap kosong", out)
+        self.assertIn("   [4] confidence tidak sah: Z", out)
+        self.assertNotIn("   [1] id ganda", out.split("Periksa ulang")[1])
+        self.assertIn(
+            "   catatan: 5 | temuan: 4 | rencana: 3 | tersisa: 2", out
+        )
+
+        entries = self.read_entries()
+        self.assertEqual([item["id"] for item in entries], [1, 2, 3, 4, 5])
+        self.assertEqual(entries[0]["gap"], "pakai SDK")
+        self.assertEqual(entries[1]["decision"], "none")
+        self.assertEqual(entries[1]["target"], "")
+        self.assertEqual(entries[2]["gap"], "")
+        self.assertEqual(entries[3]["confidence"], "Z")
+        self.assertEqual(entries[4]["gap"], "pakai SDK Y")
+
+    def test_fix_clean_ledger_returns_0(self):
+        self.write_entries([
+            self.entry(1, gap="pakai  SDK"),
+            self.entry(2, target="", decision="skill"),
+        ])
+        code, out = self.run_doctor("--fix")
+        self.assertEqual(code, 0)
+        self.assertIn("   ditulis: %s" % self.path, out)
+        self.assertIn("   tidak ada temuan tersisa", out)
+        self.assertIn(
+            "   catatan: 2 | temuan: 1 | rencana: 2 | tersisa: 0", out
+        )
+        entries = self.read_entries()
+        self.assertEqual([item["id"] for item in entries], [1, 2])
+        self.assertEqual(entries[0]["gap"], "pakai SDK")
+        self.assertEqual(entries[1]["decision"], "none")
+        self.assertEqual(entries[1]["target"], "")
+
+    def test_fix_no_plans_leaves_ledger_untouched(self):
+        self.write_entries([
+            self.entry(1),
+            self.entry(2, decision="memory", target="env:python",
+                       confidence="C"),
+        ])
+        os.utime(self.path, (1000000000, 1000000000))
+        code, out = self.run_doctor("--fix")
+        self.assertEqual(code, 0)
+        self.assertIn("   tidak ada temuan atau rencana perbaikan", out)
+        self.assertIn("   tidak ada temuan tersisa", out)
+        self.assertIn(
+            "   tidak ada perbaikan yang perlu ditulis; berkas tidak disentuh",
+            out,
+        )
+        self.assertIn(
+            "   catatan: 2 | temuan: 0 | rencana: 0 | tersisa: 0", out
+        )
+        self.assertEqual(os.stat(self.path).st_mtime, 1000000000)
+
+    # --- masukan tidak sah, baris rusak, dan gagal menulis ---
+
+    def test_missing_ledger_fails(self):
+        missing = os.path.join(self.tmp.name, "tidak-ada.jsonl")
+        err = io.StringIO()
+        with redirect_stdout(io.StringIO()), redirect_stderr(err):
+            code = ledger_doctor.main(["--file", missing])
+        self.assertEqual(code, 2)
+        self.assertIn("ERROR ledger tidak ditemukan", err.getvalue())
+        self.assertIn(missing, err.getvalue())
+
+    def test_corrupt_line_is_skipped(self):
+        with open(self.path, "w", encoding="utf-8") as fh:
+            fh.write(json.dumps(self.entry(1)) + "\n")
+            fh.write("bukan json\n")
+            fh.write(json.dumps(self.entry(2, gap="")) + "\n")
+        code, out, err = self.run_doctor_all()
+        self.assertEqual(code, 1)
+        self.assertIn("WARNING", err)
+        self.assertIn("== Dokter ledger %s (2 catatan)" % self.path, out)
+        self.assertIn("   [2] gap kosong", out)
+        self.assertIn("   catatan: 2 | temuan: 1 | rencana: 0", out)
+
+    def test_write_failure_returns_1(self):
+        self.write_entries([self.entry(1, gap="pakai  SDK")])
+        os.makedirs(self.path + ".tmp")
+        code, _out, err = self.run_doctor_all("--fix")
+        self.assertEqual(code, 1)
+        self.assertIn("ERROR gagal menulis", err)
+        entries = self.read_entries()
+        self.assertEqual(entries[0]["gap"], "pakai  SDK")
 
 
 class LedgerImportTests(unittest.TestCase):
