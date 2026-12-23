@@ -90,6 +90,7 @@ ledger_report = load_script("ledger_report")
 ledger_trim = load_script("ledger_trim")
 ledger_diff = load_script("ledger_diff")
 ledger_queue = load_script("ledger_queue")
+ledger_batch_verify = load_script("ledger_batch_verify")
 
 
 def run_quiet(func, *args):
@@ -11072,6 +11073,181 @@ class LedgerQueueTests(unittest.TestCase):
         self.assertIn(line2, out)
         self.assertLess(out.index(line1), out.index(line2))
         self.assertIn("   antrean: 2 | catatan: 2", out)
+
+
+class LedgerBatchVerifyTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.path = os.path.join(self.tmp.name, "ledger.jsonl")
+
+    def write_entries(self, entries):
+        with open(self.path, "w", encoding="utf-8") as fh:
+            for entry in entries:
+                fh.write(json.dumps(entry) + "\n")
+
+    def read_entries(self):
+        with open(self.path, encoding="utf-8") as fh:
+            return [json.loads(line) for line in fh if line.strip()]
+
+    def entry(self, id_, gap="pakai SDK X", decision="skill",
+              target="pakai-sdk-x", date="2026-12-05", confidence="B",
+              note=""):
+        return {
+            "v": 1, "id": id_, "date": date, "gap": gap,
+            "decision": decision, "target": target, "confidence": confidence,
+            "sources": [], "note": note, "verified": date,
+        }
+
+    def run_batch(self, *extra):
+        return run_quiet(
+            ledger_batch_verify.main,
+            ["--file", self.path] + list(extra),
+        )
+
+    def run_batch_all(self, path=None, *extra):
+        out = io.StringIO()
+        err = io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            code = ledger_batch_verify.main(
+                ["--file", path or self.path] + list(extra)
+            )
+        return code, out.getvalue(), err.getvalue()
+
+    # --- verifikasi banyak id dan tulis sekali ---
+
+    def test_verifies_ids_and_writes_once_preserving_order(self):
+        self.write_entries([
+            self.entry(1), self.entry(2), self.entry(3), self.entry(5),
+        ])
+        calls = []
+        original = ledger_batch_verify.ledger.write_entries
+
+        def fake_write(path, entries):
+            calls.append((path, entries))
+            return original(path, entries)
+
+        ledger_batch_verify.ledger.write_entries = fake_write
+        self.addCleanup(
+            setattr, ledger_batch_verify.ledger, "write_entries", original
+        )
+
+        code, out = self.run_batch(
+            "--ids", "5,1", "--confidence", "C", "--note", "cek  batch",
+            "--source", "probe:batch", "--source", "probe:batch",
+            "--date", "2026-12-19", "--apply",
+        )
+        self.assertEqual(code, 0)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0][0], self.path)
+        self.assertEqual(len(calls[0][1]), 4)
+        self.assertIn(
+            "== Verifikasi batch ledger %s (2 id)" % self.path, out
+        )
+        line5 = (
+            "   [5] 2026-12-05  gap=pakai SDK X  decision=skill  "
+            "target=pakai-sdk-x  confidence=C"
+        )
+        line1 = (
+            "   [1] 2026-12-05  gap=pakai SDK X  decision=skill  "
+            "target=pakai-sdk-x  confidence=C"
+        )
+        self.assertIn(line5, out)
+        self.assertIn(line1, out)
+        self.assertLess(out.index(line5), out.index(line1))
+        self.assertIn("   id: 2 | catatan: 4", out)
+        self.assertIn("   ditulis: %s" % self.path, out)
+
+        entries = self.read_entries()
+        self.assertEqual([item["id"] for item in entries], [1, 2, 3, 5])
+        self.assertEqual(entries[0]["confidence"], "C")
+        self.assertEqual(entries[0]["verified"], "2026-12-19")
+        self.assertEqual(entries[0]["note"], "cek batch")
+        self.assertEqual(entries[0]["sources"], ["probe:batch"])
+        self.assertEqual(entries[0]["revisions"], 1)
+        self.assertEqual(entries[1]["confidence"], "B")
+        self.assertNotIn("revisions", entries[1])
+        self.assertEqual(entries[3]["confidence"], "C")
+        self.assertEqual(entries[3]["revisions"], 1)
+
+    def test_plan_without_apply_leaves_ledger_untouched(self):
+        self.write_entries([self.entry(1), self.entry(2)])
+        with open(self.path, encoding="utf-8") as fh:
+            before = fh.read()
+        code, out = self.run_batch("--id", "1")
+        self.assertEqual(code, 0)
+        self.assertIn(
+            "== Verifikasi batch ledger %s (1 id)" % self.path, out
+        )
+        self.assertIn(
+            "   rencana: tidak ada berkas yang ditulis", out
+        )
+        self.assertNotIn("ditulis: %s" % self.path, out)
+        self.assertNotIn("akan ditulis", out)
+        with open(self.path, encoding="utf-8") as fh:
+            self.assertEqual(fh.read(), before)
+
+    def test_apply_with_check_reports_plan_without_writing(self):
+        self.write_entries([self.entry(1), self.entry(2)])
+        with open(self.path, encoding="utf-8") as fh:
+            before = fh.read()
+        code, out = self.run_batch(
+            "--ids", "1,2", "--apply", "--check"
+        )
+        self.assertEqual(code, 0)
+        self.assertIn(
+            "== Verifikasi batch ledger %s (2 id)" % self.path, out
+        )
+        self.assertIn("   akan ditulis: %s" % self.path, out)
+        self.assertIn("   --check: tidak ada berkas yang ditulis", out)
+        self.assertNotIn("   ditulis: %s" % self.path, out)
+        with open(self.path, encoding="utf-8") as fh:
+            self.assertEqual(fh.read(), before)
+
+    # --- masukan tidak sah dan id kembar ---
+
+    def test_missing_ids_fail_before_writing_and_name_all(self):
+        self.write_entries([self.entry(1)])
+        with open(self.path, encoding="utf-8") as fh:
+            before = fh.read()
+        code, out, err = self.run_batch_all(
+            None, "--ids", "1,3,9", "--apply"
+        )
+        self.assertEqual(code, 2)
+        self.assertIn("ERROR id tidak ditemukan", err)
+        self.assertIn("3, 9", err)
+        self.assertIn(self.path, err)
+        self.assertEqual(out, "")
+        with open(self.path, encoding="utf-8") as fh:
+            self.assertEqual(fh.read(), before)
+
+    def test_missing_ledger_and_no_ids_fail(self):
+        self.write_entries([self.entry(1)])
+        code, out, err = self.run_batch_all(None)
+        self.assertEqual(code, 2)
+        self.assertIn("ERROR tidak ada id yang diberikan", err)
+        self.assertEqual(out, "")
+
+        missing = os.path.join(self.tmp.name, "tidak-ada.jsonl")
+        code, out, err = self.run_batch_all(missing, "--ids", "1")
+        self.assertEqual(code, 2)
+        self.assertIn("ERROR ledger tidak ditemukan", err)
+        self.assertIn(missing, err)
+        self.assertEqual(out, "")
+
+    def test_duplicate_requested_ids_are_processed_once(self):
+        self.write_entries([self.entry(1), self.entry(2)])
+        code, out = self.run_batch(
+            "--ids", "1, 1", "--id", "1", "--apply", "--confidence", "A",
+        )
+        self.assertEqual(code, 0)
+        self.assertIn("(1 id)", out)
+        self.assertIn("   id: 1 | catatan: 2", out)
+        entries = self.read_entries()
+        self.assertEqual(entries[0]["confidence"], "A")
+        self.assertEqual(entries[0]["revisions"], 1)
+        self.assertEqual(entries[1]["confidence"], "B")
+        self.assertNotIn("revisions", entries[1])
 
 
 class LedgerImportTests(unittest.TestCase):
