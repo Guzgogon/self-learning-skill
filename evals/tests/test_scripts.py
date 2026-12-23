@@ -11311,7 +11311,7 @@ class LedgerHealthTests(unittest.TestCase):
             "decision=skill  target=-  confidence=B"
         )
         line3 = (
-            "   [!] [3] 2026-12-05  gap=-  "
+            "   [!] [3] 2026-12-05  gap=  "
             "decision=skill  target=pakai-sdk-x  confidence=B"
         )
         line4 = (
@@ -11458,7 +11458,7 @@ class LedgerHealthTests(unittest.TestCase):
         self.assertIn(
             "== Papan kesehatan ledger %s (hari 90)" % self.path, out
         )
-        self.assertIn("   [!] [1] 2026-12-05  gap=-", out)
+        self.assertIn("   [!] [1] 2026-12-05  gap=  decision", out)
         self.assertIn("       temuan: gap kosong", out)
         self.assertIn(
             "   catatan: 2 | temuan: 1 | antrean: 0 | rencana: 0",
