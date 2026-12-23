@@ -91,6 +91,7 @@ ledger_trim = load_script("ledger_trim")
 ledger_diff = load_script("ledger_diff")
 ledger_queue = load_script("ledger_queue")
 ledger_batch_verify = load_script("ledger_batch_verify")
+ledger_health = load_script("ledger_health")
 
 
 def run_quiet(func, *args):
@@ -11248,6 +11249,239 @@ class LedgerBatchVerifyTests(unittest.TestCase):
         self.assertEqual(entries[0]["revisions"], 1)
         self.assertEqual(entries[1]["confidence"], "B")
         self.assertNotIn("revisions", entries[1])
+
+
+class LedgerHealthTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.path = os.path.join(self.tmp.name, "ledger.jsonl")
+        self.today = date.today()
+
+    def write_entries(self, entries):
+        with open(self.path, "w", encoding="utf-8") as fh:
+            for entry in entries:
+                fh.write(json.dumps(entry) + "\n")
+
+    def entry(self, id_, gap="pakai SDK X", decision="skill",
+              target="pakai-sdk-x", date="2026-12-05", confidence="B",
+              note="", verified=None):
+        if verified is None:
+            verified = date
+        return {
+            "v": 1, "id": id_, "date": date, "gap": gap,
+            "decision": decision, "target": target, "confidence": confidence,
+            "sources": [], "note": note, "verified": verified,
+        }
+
+    def run_health(self, *extra):
+        return run_quiet(
+            ledger_health.main, ["--file", self.path] + list(extra)
+        )
+
+    def run_health_all(self, path=None, *extra):
+        out = io.StringIO()
+        err = io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            code = ledger_health.main(
+                ["--file", path or self.path] + list(extra)
+            )
+        return code, out.getvalue(), err.getvalue()
+
+    # --- papan per catatan dan urutan paling menghambat ---
+
+    def test_board_combines_and_orders_by_severity(self):
+        fresh = self.today.isoformat()
+        self.write_entries([
+            self.entry(1, verified=fresh),
+            self.entry(2, target="", decision="skill", verified=fresh),
+            self.entry(3, gap="", verified=fresh),
+            self.entry(4, gap="pakai  SDK", verified=fresh),
+            self.entry(5, verified=""),
+            self.entry(6, confidence="U", verified=fresh),
+            self.entry(7, verified=fresh),
+        ])
+        code, out = self.run_health()
+        self.assertEqual(code, 1)
+        self.assertIn(
+            "== Papan kesehatan ledger %s (hari 90)" % self.path, out
+        )
+        line2 = (
+            "   [!] [2] 2026-12-05  gap=pakai SDK X  "
+            "decision=skill  target=-  confidence=B"
+        )
+        line3 = (
+            "   [!] [3] 2026-12-05  gap=-  "
+            "decision=skill  target=pakai-sdk-x  confidence=B"
+        )
+        line4 = (
+            "   [!] [4] 2026-12-05  gap=pakai  SDK  "
+            "decision=skill  target=pakai-sdk-x  confidence=B"
+        )
+        line5 = (
+            "   [?] [5] 2026-12-05  gap=pakai SDK X  "
+            "decision=skill  target=pakai-sdk-x  confidence=B"
+        )
+        line6 = (
+            "   [?] [6] 2026-12-05  gap=pakai SDK X  "
+            "decision=skill  target=pakai-sdk-x  confidence=U"
+        )
+        for line in (line2, line3, line4, line5, line6):
+            self.assertIn(line, out)
+        self.assertLess(out.index(line2), out.index(line3))
+        self.assertLess(out.index(line3), out.index(line4))
+        self.assertLess(out.index(line4), out.index(line5))
+        self.assertLess(out.index(line5), out.index(line6))
+        self.assertNotIn("[1]", out)
+        self.assertNotIn("[7]", out)
+        self.assertIn(
+            "       temuan: target kosong untuk decision skill", out
+        )
+        self.assertIn(
+            "       rencana: decision: skill -> none (target kosong)", out
+        )
+        self.assertIn("       temuan: gap kosong", out)
+        self.assertIn(
+            "       rencana: gap: pakai  SDK -> pakai SDK", out
+        )
+        self.assertIn("       antrean: belum punya verified", out)
+        self.assertIn("       antrean: confidence U", out)
+        self.assertIn(
+            "   catatan: 7 | temuan: 2 | antrean: 2 | rencana: 2",
+            out,
+        )
+
+    def test_plan_only_returns_0(self):
+        self.write_entries([
+            self.entry(4, gap="pakai  SDK", verified=self.today.isoformat()),
+        ])
+        code, out = self.run_health()
+        self.assertEqual(code, 0)
+        self.assertIn("   [!] [4] 2026-12-05", out)
+        self.assertIn(
+            "       rencana: gap: pakai  SDK -> pakai SDK", out
+        )
+        self.assertNotIn("       antrean: ", out)
+        self.assertIn(
+            "   catatan: 1 | temuan: 0 | antrean: 0 | rencana: 1",
+            out,
+        )
+
+    def test_days_option_controls_verification_queue(self):
+        old100 = (self.today - timedelta(days=100)).isoformat()
+        old20 = (self.today - timedelta(days=20)).isoformat()
+        self.write_entries([
+            self.entry(1, verified=old100),
+            self.entry(2, verified=old20),
+            self.entry(3, gap="", verified=self.today.isoformat()),
+        ])
+        code, out = self.run_health()
+        self.assertEqual(code, 1)
+        self.assertIn(
+            "== Papan kesehatan ledger %s (hari 90)" % self.path, out
+        )
+        line3 = "   [!] [3] 2026-12-05"
+        line1 = (
+            "   [?] [1] 2026-12-05  gap=pakai SDK X  "
+            "decision=skill  target=pakai-sdk-x  confidence=B"
+        )
+        self.assertIn("       antrean: verified lebih dari 90 hari", out)
+        self.assertLess(out.index(line3), out.index(line1))
+        self.assertIn(
+            "   catatan: 3 | temuan: 1 | antrean: 1 | rencana: 0",
+            out,
+        )
+
+        code, out = self.run_health("--days", "10")
+        self.assertEqual(code, 1)
+        self.assertIn(
+            "== Papan kesehatan ledger %s (hari 10)" % self.path, out
+        )
+        self.assertIn("       antrean: verified lebih dari 10 hari", out)
+        self.assertIn(
+            "   [?] [2] 2026-12-05  gap=pakai SDK X  "
+            "decision=skill  target=pakai-sdk-x  confidence=B",
+            out,
+        )
+        self.assertIn(
+            "   catatan: 3 | temuan: 1 | antrean: 2 | rencana: 0",
+            out,
+        )
+
+    def test_clean_ledger_reports_no_attention(self):
+        fresh = self.today.isoformat()
+        self.write_entries([
+            self.entry(1, verified=fresh),
+            self.entry(2, gap="pakai SDK Y", target="pakai-sdk-y",
+                       verified=fresh),
+        ])
+        code, out = self.run_health()
+        self.assertEqual(code, 0)
+        self.assertIn(
+            "== Papan kesehatan ledger %s (hari 90)" % self.path, out
+        )
+        self.assertIn(
+            "   tidak ada catatan yang perlu perhatian", out
+        )
+        self.assertIn(
+            "   catatan: 2 | temuan: 0 | antrean: 0 | rencana: 0",
+            out,
+        )
+        self.assertNotIn("   [!]", out)
+        self.assertNotIn("   [?]", out)
+
+    # --- masukan tidak sah dan baris rusak ---
+
+    def test_missing_ledger_and_invalid_days_fail(self):
+        missing = os.path.join(self.tmp.name, "tidak-ada.jsonl")
+        code, out, err = self.run_health_all(missing)
+        self.assertEqual(code, 2)
+        self.assertIn("ERROR ledger tidak ditemukan", err)
+        self.assertIn(missing, err)
+        self.assertEqual(out, "")
+
+        self.write_entries([self.entry(1, verified=self.today.isoformat())])
+        code, out, err = self.run_health_all(None, "--days", "-1")
+        self.assertEqual(code, 2)
+        self.assertIn("ERROR --days tidak boleh negatif", err)
+        self.assertEqual(out, "")
+
+    def test_corrupt_line_skipped_with_warning(self):
+        fresh = self.today.isoformat()
+        with open(self.path, "w", encoding="utf-8") as fh:
+            fh.write(json.dumps(self.entry(1, gap="", verified=fresh)) + "\n")
+            fh.write("bukan json\n")
+            fh.write(json.dumps(self.entry(2, verified=fresh)) + "\n")
+        code, out, err = self.run_health_all()
+        self.assertEqual(code, 1)
+        self.assertIn("WARNING", err)
+        self.assertIn(
+            "== Papan kesehatan ledger %s (hari 90)" % self.path, out
+        )
+        self.assertIn("   [!] [1] 2026-12-05  gap=-", out)
+        self.assertIn("       temuan: gap kosong", out)
+        self.assertIn(
+            "   catatan: 2 | temuan: 1 | antrean: 0 | rencana: 0",
+            out,
+        )
+
+    def test_duplicate_id_plan_is_included(self):
+        fresh = self.today.isoformat()
+        self.write_entries([
+            self.entry(1, verified=fresh),
+            self.entry(1, verified=fresh),
+        ])
+        code, out = self.run_health()
+        self.assertEqual(code, 1)
+        self.assertIn("   [!] [1] 2026-12-05", out)
+        self.assertIn("       temuan: id ganda (dengan [1])", out)
+        self.assertIn(
+            "       rencana: id: 1 -> 2 (id ganda)", out
+        )
+        self.assertIn(
+            "   catatan: 2 | temuan: 1 | antrean: 0 | rencana: 1",
+            out,
+        )
 
 
 class LedgerImportTests(unittest.TestCase):
