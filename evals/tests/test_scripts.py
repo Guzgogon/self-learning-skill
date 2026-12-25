@@ -92,6 +92,7 @@ ledger_diff = load_script("ledger_diff")
 ledger_queue = load_script("ledger_queue")
 ledger_batch_verify = load_script("ledger_batch_verify")
 ledger_health = load_script("ledger_health")
+ledger_untrim = load_script("ledger_untrim")
 
 
 def run_quiet(func, *args):
@@ -11701,6 +11702,236 @@ class LedgerImportTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("ERROR gagal menulis", err)
         self.assertEqual([item["id"] for item in self.read_entries()], [1])
+
+
+class LedgerUntrimTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.path = os.path.join(self.tmp.name, "ledger.jsonl")
+        self.archive_dir = os.path.join(self.tmp.name, ".learning", "archive")
+        os.makedirs(self.archive_dir)
+        self.archive_path = os.path.join(
+            self.archive_dir, "ledger-2026-12-01.jsonl"
+        )
+
+    def write_entries_to(self, path, entries):
+        with open(path, "w", encoding="utf-8") as fh:
+            for entry in entries:
+                fh.write(json.dumps(entry) + "\n")
+
+    def write_entries(self, entries):
+        self.write_entries_to(self.path, entries)
+
+    def write_archive(self, entries):
+        self.write_entries_to(self.archive_path, entries)
+
+    def read_entries(self, path):
+        with open(path, encoding="utf-8") as fh:
+            return [json.loads(line) for line in fh if line.strip()]
+
+    def entry(self, id_, gap="pakai SDK X", decision="skill",
+              target="pakai-sdk-x", date="2026-12-05", confidence="B",
+              note="", sources=None):
+        return {
+            "v": 1, "id": id_, "date": date, "gap": gap,
+            "decision": decision, "target": target, "confidence": confidence,
+            "sources": list(sources or []), "note": note, "verified": date,
+        }
+
+    def run_untrim(self, *extra):
+        return run_quiet(
+            ledger_untrim.main,
+            [self.archive_path, "--file", self.path] + list(extra),
+        )
+
+    def run_untrim_err(self, *extra):
+        err = io.StringIO()
+        with redirect_stdout(io.StringIO()), redirect_stderr(err):
+            code = ledger_untrim.main(
+                [self.archive_path, "--file", self.path] + list(extra)
+            )
+        return code, err.getvalue()
+
+    # --- mengembalikan catatan arsip dengan id berikutnya ---
+
+    def test_restores_entries_with_next_ids_and_keeps_order(self):
+        self.write_entries([
+            self.entry(5, date="2026-12-05"),
+            self.entry(6, date="2026-12-06", gap="catatan baru"),
+        ])
+        self.write_archive([
+            self.entry(1, gap="lama satu", date="2026-11-01",
+                       sources=["https://a.example"]),
+            self.entry(2, gap="lama dua", date="2026-11-03", note="cek ulang"),
+        ])
+        os.utime(self.archive_path, (1000000000, 1000000000))
+        code, out = self.run_untrim()
+        self.assertEqual(code, 0)
+        self.assertIn(
+            "== Kembalikan ledger %s dari arsip %s (2 catatan)"
+            % (self.path, self.archive_path),
+            out,
+        )
+        self.assertIn(
+            "   tambah: [7] 2026-11-01  gap=lama satu  decision=skill  "
+            "target=pakai-sdk-x  confidence=B",
+            out,
+        )
+        self.assertIn(
+            "   tambah: [8] 2026-11-03  gap=lama dua  decision=skill  "
+            "target=pakai-sdk-x  confidence=B",
+            out,
+        )
+        self.assertIn("   arsip: 2 | ditambahkan: 2 | dilewati: 0", out)
+        self.assertIn("   ditulis: %s" % self.path, out)
+
+        entries = self.read_entries(self.path)
+        self.assertEqual([item["id"] for item in entries], [5, 6, 7, 8])
+        restored = entries[2]
+        self.assertEqual(restored["gap"], "lama satu")
+        self.assertEqual(restored["date"], "2026-11-01")
+        self.assertEqual(restored["verified"], "2026-11-01")
+        self.assertEqual(restored["sources"], ["https://a.example"])
+        self.assertEqual(entries[3]["note"], "cek ulang")
+        self.assertEqual(entries[3]["target"], "pakai-sdk-x")
+        self.assertEqual(entries[3]["v"], 1)
+
+        archive = self.read_entries(self.archive_path)
+        self.assertEqual([item["id"] for item in archive], [1, 2])
+        self.assertEqual(os.stat(self.archive_path).st_mtime, 1000000000)
+
+    def test_skips_entries_whose_id_is_already_in_ledger(self):
+        self.write_entries([self.entry(1), self.entry(2)])
+        self.write_archive([
+            self.entry(1, gap="sudah ada satu"),
+            self.entry(3, gap="belum ada"),
+            self.entry(2, gap="sudah ada dua"),
+        ])
+        code, out = self.run_untrim()
+        self.assertEqual(code, 0)
+        self.assertIn("   lewati: [1] sudah ada di ledger", out)
+        self.assertIn("   lewati: [2] sudah ada di ledger", out)
+        self.assertIn("   arsip: 3 | ditambahkan: 1 | dilewati: 2", out)
+        entries = self.read_entries(self.path)
+        self.assertEqual([item["id"] for item in entries], [1, 2, 3])
+        self.assertEqual(entries[2]["gap"], "belum ada")
+        self.assertEqual(entries[0]["gap"], "pakai SDK X")
+
+    def test_round_trip_with_trim(self):
+        self.write_entries([
+            self.entry(1, gap="lama satu", date="2026-11-01"),
+            self.entry(2, gap="baru", date="2026-12-05"),
+            self.entry(3, gap="lama dua", date="2026-11-15"),
+        ])
+        code, _ = run_quiet(
+            ledger_trim.main,
+            [
+                "--file", self.path, "--before", "2026-12-01",
+                "--out-dir", self.archive_dir,
+            ],
+        )
+        self.assertEqual(code, 0)
+        self.assertEqual(
+            [item["id"] for item in self.read_entries(self.path)], [2]
+        )
+        code, out = self.run_untrim()
+        self.assertEqual(code, 0)
+        self.assertIn("   arsip: 2 | ditambahkan: 2 | dilewati: 0", out)
+        entries = self.read_entries(self.path)
+        self.assertEqual([item["id"] for item in entries], [2, 3, 4])
+        self.assertEqual(
+            sorted(item["gap"] for item in entries),
+            ["baru", "lama dua", "lama satu"],
+        )
+        self.assertEqual(
+            [item["id"] for item in self.read_entries(self.archive_path)],
+            [1, 3],
+        )
+
+    # --- --check dan berkas yang tidak disentuh ---
+
+    def test_check_reports_plan_without_writing(self):
+        self.write_entries([self.entry(5)])
+        self.write_archive([self.entry(1, gap="dari arsip")])
+        with open(self.path, encoding="utf-8") as fh:
+            before = fh.read()
+        os.utime(self.path, (1000000000, 1000000000))
+        code, out = self.run_untrim("--check")
+        self.assertEqual(code, 0)
+        self.assertIn("   arsip: 1 | ditambahkan: 1 | dilewati: 0", out)
+        self.assertIn("   akan ditulis: %s" % self.path, out)
+        self.assertIn("   --check: tidak ada berkas yang ditulis", out)
+        self.assertNotIn("   ditulis: %s" % self.path, out)
+        with open(self.path, encoding="utf-8") as fh:
+            self.assertEqual(fh.read(), before)
+        self.assertEqual(os.stat(self.path).st_mtime, 1000000000)
+
+    def test_nothing_to_add_leaves_ledger_untouched(self):
+        self.write_entries([self.entry(1), self.entry(2)])
+        self.write_archive([self.entry(1), self.entry(2)])
+        os.utime(self.path, (1000000000, 1000000000))
+        code, out = self.run_untrim()
+        self.assertEqual(code, 0)
+        self.assertIn("   arsip: 2 | ditambahkan: 0 | dilewati: 2", out)
+        self.assertIn(
+            "   tidak ada yang ditambahkan; berkas tidak disentuh", out
+        )
+        self.assertEqual(os.stat(self.path).st_mtime, 1000000000)
+
+    # --- arsip rusak dan masukan tidak sah ---
+
+    def test_corrupt_archive_line_skipped_with_warning(self):
+        self.write_entries([self.entry(1)])
+        with open(self.archive_path, "w", encoding="utf-8") as fh:
+            fh.write(json.dumps(self.entry(2, gap="dari arsip")) + "\n")
+            fh.write("bukan json\n")
+            fh.write(json.dumps("teks") + "\n")
+            fh.write(json.dumps(self.entry(1)) + "\n")
+        out = io.StringIO()
+        err = io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            code = ledger_untrim.main(
+                [self.archive_path, "--file", self.path]
+            )
+        self.assertEqual(code, 0)
+        self.assertIn("WARNING baris 2 rusak", err.getvalue())
+        self.assertIn("   lewati: baris bukan objek", out.getvalue())
+        self.assertIn(
+            "   lewati: [1] sudah ada di ledger", out.getvalue()
+        )
+        self.assertIn(
+            "   arsip: 3 | ditambahkan: 1 | dilewati: 2", out.getvalue()
+        )
+        entries = self.read_entries(self.path)
+        self.assertEqual([item["id"] for item in entries], [1, 2])
+        self.assertEqual(entries[1]["gap"], "dari arsip")
+
+    def test_missing_ledger_and_archive_fail(self):
+        code, err = self.run_untrim_err()
+        self.assertEqual(code, 2)
+        self.assertIn("ERROR ledger tidak ditemukan", err)
+        self.assertIn(self.path, err)
+
+        self.write_entries([self.entry(1)])
+        code, err = self.run_untrim_err()
+        self.assertEqual(code, 2)
+        self.assertIn("ERROR arsip tidak ditemukan", err)
+        self.assertIn(self.archive_path, err)
+        self.assertEqual(
+            [item["id"] for item in self.read_entries(self.path)], [1]
+        )
+
+    def test_write_failure_returns_1(self):
+        self.write_entries([self.entry(1)])
+        self.write_archive([self.entry(9, gap="dari arsip")])
+        os.makedirs(self.path + ".tmp")
+        code, err = self.run_untrim_err()
+        self.assertEqual(code, 1)
+        self.assertIn("ERROR gagal menulis", err)
+        self.assertEqual(
+            [item["id"] for item in self.read_entries(self.path)], [1]
+        )
 
 
 if __name__ == "__main__":
